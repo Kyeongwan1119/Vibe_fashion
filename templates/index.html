@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="hero-section">
+  <div class="container">
+    <div class="hero-copy">
+      <p class="eyebrow">YOUR EVERYDAY, YOUR VIBE</p>
+      <h1>당신의 일상을<br><span>스타일리시하게</span></h1>
+      <p class="hero-description">매일의 순간을 나만의 감각으로 완성하세요.</p>
+      <a class="btn hero-button" href="#collection">지금 쇼핑하기 <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="hero-image" role="img" aria-label="감각적인 데일리 패션 스타일 이미지"></div>
+    <div class="hero-index"><span>01</span> / 04</div>
+  </div>
+</section>
+
+<section class="collection-section" id="collection">
+  <div class="container">
+    <div class="section-heading d-flex flex-column flex-md-row justify-content-between align-items-md-end">
+      <div>
+        <p class="eyebrow">CURATED FOR YOU</p>
+        <h2 id="new">이번 주의 선택</h2>
+      </div>
+      <p class="section-note mb-0">매일 손이 가는 새로운 아이템을 만나보세요.</p>
+    </div>
+
+    <div class="row g-4 product-grid">
+      {% for product in products %}
+      <div class="col-12 col-sm-6 col-lg-3">
+        <article class="card product-card border-0">
+          <div class="product-image-wrap">
+            <img class="product-image" src="{{ product.thumbnail_url }}" alt="{{ product.name }}" loading="lazy">
+          </div>
+          <div class="card-body px-0">
+            <h3 class="product-name">{{ product.name }}</h3>
+            <p class="product-price">{{ product.price }}</p>
+          </div>
+        </article>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="brand-note">
+  <div class="container text-center">
+    <p class="eyebrow">LESS, BUT BETTER</p>
+    <h2>나다운 선택이<br class="d-sm-none"> 가장 멋진 스타일이니까.</h2>
+  </div>
+</section>
+{% endblock %}

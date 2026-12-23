@@ -1,0 +1,31 @@
+# Python 캐시와 가상 환경
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# 환경 변수 및 로컬 설정
+.env
+.flaskenv
+instance/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# 테스트 및 에디터 파일
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+
+# 빌드 및 로그 파일
+build/
+dist/
+*.egg-info/
+*.log
+
+# 운영체제 파일
+.DS_Store
+Thumbs.db
