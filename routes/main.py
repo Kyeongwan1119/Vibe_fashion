@@ -2,7 +2,9 @@
 
 import os
 
+import httpx
 from flask import Blueprint, current_app, render_template
+from postgrest.exceptions import APIError
 from supabase import create_client
 
 main = Blueprint("main", __name__)
@@ -12,30 +14,58 @@ main = Blueprint("main", __name__)
 def home():
     """활성화된 추천 상품을 메인 페이지에 보여줍니다."""
     products = []
-    try:
-        supabase_url = os.getenv("SUPABASE_URL")
-        supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
-        if not supabase_url or not supabase_key:
-            raise ValueError("Supabase URL 또는 publishable key가 설정되지 않았습니다.")
-
-        response = (
-            create_client(supabase_url, supabase_key)
-            .table("products")
-            .select("name, price, thumbnail_url")
-            .eq("is_active", True)
-            .eq("is_featured", True)
-            .limit(4)
-            .execute()
+    products_unavailable = False
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    missing_settings = [
+        name
+        for name, value in (
+            ("SUPABASE_URL", supabase_url),
+            ("SUPABASE_PUBLISHABLE_KEY", supabase_key),
         )
-        products = [
-            {
-                "name": product["name"],
-                "price": "{:,}원".format(int(product["price"])),
-                "thumbnail_url": product["thumbnail_url"],
-            }
-            for product in response.data
-        ]
-    except Exception:
-        current_app.logger.exception("Supabase 상품 조회에 실패했습니다.")
+        if not value
+    ]
 
-    return render_template("index.html", products=products)
+    if missing_settings:
+        current_app.logger.error(
+            "Supabase 환경 변수가 설정되지 않았습니다: %s",
+            ", ".join(missing_settings),
+        )
+        products_unavailable = True
+    else:
+        try:
+            response = (
+                create_client(supabase_url, supabase_key)
+                .table("products")
+                .select("name, price, thumbnail_url")
+                .eq("is_active", True)
+                .eq("is_featured", True)
+                .limit(4)
+                .execute()
+            )
+            products = [
+                {
+                    "name": product["name"],
+                    "price": "{:,}원".format(int(product["price"])),
+                    "thumbnail_url": product["thumbnail_url"],
+                }
+                for product in response.data
+            ]
+        except APIError as error:
+            current_app.logger.error(
+                "Supabase 상품 조회 API 오류 (코드: %s).",
+                error.code or "unknown",
+            )
+            products_unavailable = True
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+            current_app.logger.error(
+                "Supabase 상품 조회에 실패했습니다 (%s).",
+                type(error).__name__,
+            )
+            products_unavailable = True
+
+    return render_template(
+        "index.html",
+        products=products,
+        products_unavailable=products_unavailable,
+    )

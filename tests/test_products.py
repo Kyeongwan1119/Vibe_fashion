@@ -1,0 +1,123 @@
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import httpx
+from flask import Flask
+from postgrest.exceptions import APIError
+
+from routes import main
+
+
+class ProductRouteTests(unittest.TestCase):
+    def setUp(self):
+        app = Flask(__name__, template_folder="../templates")
+        app.register_blueprint(main)
+        app.config["TESTING"] = True
+        self.client = app.test_client()
+
+    @staticmethod
+    def make_supabase_client(products):
+        client = Mock()
+        query = Mock()
+        client.table.return_value = query
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value = SimpleNamespace(data=products)
+        return client
+
+    def test_missing_supabase_settings_shows_service_error(self):
+        with patch.dict(os.environ, {}, clear=True):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("상품을 불러오지 못했습니다.".encode(), response.data)
+
+    def test_supabase_api_error_shows_service_error(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch("routes.main.create_client", side_effect=APIError({"code": "PGRST"}),
+            ),
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("상품을 불러오지 못했습니다.".encode(), response.data)
+
+    def test_connection_error_shows_service_error(self):
+        request = httpx.Request("GET", "https://example.supabase.co/rest/v1/products")
+        error = httpx.ConnectError("connection failed", request=request)
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch("routes.main.create_client", side_effect=error),
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("상품을 불러오지 못했습니다.".encode(), response.data)
+
+    def test_empty_successful_response_shows_empty_state(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch(
+                "routes.main.create_client",
+                return_value=self.make_supabase_client([]),
+            ),
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("현재 표시할 상품이 없습니다.".encode(), response.data)
+
+    def test_successful_response_renders_product(self):
+        product = {
+            "name": "테스트 상품",
+            "price": 49000,
+            "thumbnail_url": "https://example.com/product.jpg",
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch(
+                "routes.main.create_client",
+                return_value=self.make_supabase_client([product]),
+            ),
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 상품".encode(), response.data)
+        self.assertIn("49,000원".encode(), response.data)
+
+
+if __name__ == "__main__":
+    unittest.main()
