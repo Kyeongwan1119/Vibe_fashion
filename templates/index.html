@@ -25,13 +25,7 @@
     </div>
 
     <div class="row g-4 product-grid">
-      {% if products_unavailable %}
-      <div class="col-12">
-        <div class="alert alert-danger mb-0" role="alert">
-          상품을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
-        </div>
-      </div>
-      {% elif not products %}
+      {% if not products %}
       <div class="col-12">
         <div class="alert alert-info mb-0" role="status">
           현재 표시할 상품이 없습니다.
