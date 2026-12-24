@@ -9,6 +9,13 @@ from supabase import create_client
 
 main = Blueprint("main", __name__)
 
+LOOKBOOK_PRODUCTS = (
+    ("Moss Camper", "올리브 그린", "images/moss-camper.svg"),
+    ("Cherry Fuzz", "체리 레드", "images/cherry-fuzz.svg"),
+    ("Denim Patchwork", "데님 블루", "images/denim-patchwork.svg"),
+    ("Midnight Gloss", "블랙", "images/midnight-gloss.svg"),
+)
+
 
 @main.route("/")
 def home():
@@ -37,7 +44,7 @@ def home():
             response = (
                 create_client(supabase_url, supabase_key)
                 .table("products")
-                .select("name, price, thumbnail_url")
+                .select("price")
                 .eq("is_active", True)
                 .eq("is_featured", True)
                 .limit(4)
@@ -45,11 +52,15 @@ def home():
             )
             products = [
                 {
-                    "name": product["name"],
+                    "name": name,
+                    "shade": shade,
                     "price": "{:,}원".format(int(product["price"])),
-                    "thumbnail_url": product["thumbnail_url"],
+                    "image": image,
                 }
-                for product in response.data
+                for product, (name, shade, image) in zip(
+                    response.data,
+                    LOOKBOOK_PRODUCTS,
+                )
             ]
         except APIError as error:
             current_app.logger.error(

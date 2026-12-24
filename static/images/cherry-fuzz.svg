@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 800">
+  <rect width="640" height="800" fill="#f3e5e2"/>
+  <circle cx="112" cy="146" r="94" fill="#f0cfca"/>
+  <path d="M45 611c91-65 173-96 275-96s184 31 275 96v189H45z" fill="#ead0ca"/>
+  <ellipse cx="320" cy="592" rx="224" ry="39" fill="#5f1828" opacity=".13"/>
+  <path d="M216 329c7-64 40-113 104-125 64 12 97 61 104 125l24 140c-89 35-167 35-256 0z" fill="#c8233b"/>
+  <path d="M228 366c63 25 121 25 184 0l11 65c-68 27-138 27-206 0z" fill="#a91d32"/>
+  <path d="M170 472c27-32 84-48 150-48s123 16 150 48l72 79c-138 59-306 59-444 0z" fill="#db4154"/>
+  <path d="M174 488c95 44 197 44 292 0" fill="none" stroke="#f08a8f" stroke-linecap="round" stroke-width="8"/>
+  <path d="M224 335c65 25 127 25 192 0" fill="none" stroke="#ef8990" stroke-linecap="round" stroke-width="7"/>
+  <path d="M270 264c30-18 70-18 100 0" fill="none" stroke="#df6875" stroke-linecap="round" stroke-width="6"/>
+  <path d="M295 377h50v34h-50z" rx="8" fill="#f5d477"/>
+  <path d="M308 394h24" stroke="#a31f34" stroke-linecap="round" stroke-width="5"/>
+  <circle cx="514" cy="176" r="18" fill="#c8233b"/>
+  <circle cx="548" cy="199" r="13" fill="#c8233b"/>
+  <path d="m110 338 9 23 25 2-19 15 6 25-21-14-21 14 6-25-19-15 25-2z" fill="#3f6089"/>
+  <text x="320" y="710" fill="#811b2e" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="5" text-anchor="middle">CHERRY FUZZ</text>
+</svg>

@@ -4,13 +4,17 @@
 <section class="hero-section">
   <div class="container">
     <div class="hero-copy">
-      <p class="eyebrow">YOUR EVERYDAY, YOUR VIBE</p>
-      <h1>당신의 일상을<br><span>스타일리시하게</span></h1>
-      <p class="hero-description">매일의 순간을 나만의 감각으로 완성하세요.</p>
-      <a class="btn hero-button" href="#collection">지금 쇼핑하기 <span aria-hidden="true">↗</span></a>
+      <p class="eyebrow"><span class="eyebrow-dot"></span> THE BUCKET HAT EDIT · 2026</p>
+      <h1>햇살 아래,<br>오늘의 <span>버킷햇.</span></h1>
+      <p class="hero-description">툭 얹으면 완성되는 스트리트 무드.<br>오늘은 어떤 컬러로 나갈까?</p>
+      <a class="btn hero-button" href="#collection">Shop now <span aria-hidden="true">↗</span></a>
+      <p class="hero-footnote">4 COLORS · 1 GOOD MOOD</p>
     </div>
-    <div class="hero-image" role="img" aria-label="감각적인 데일리 패션 스타일 이미지"></div>
-    <div class="hero-index"><span>01</span> / 04</div>
+    <div class="hero-art">
+      <span class="hero-sticker">SUN<br>ON</span>
+      <img class="hero-image" src="{{ url_for('static', filename='images/hero-bucket-hat.svg') }}" alt="올리브 그린 버킷햇 일러스트">
+      <span class="hero-art-caption">GOOD HAIR DAY, ANY DAY.</span>
+    </div>
   </div>
 </section>
 
@@ -18,10 +22,10 @@
   <div class="container">
     <div class="section-heading d-flex flex-column flex-md-row justify-content-between align-items-md-end">
       <div>
-        <p class="eyebrow">CURATED FOR YOU</p>
-        <h2 id="new">이번 주의 선택</h2>
+        <p class="eyebrow"><span class="eyebrow-dot"></span> THE COLOR LINE-UP</p>
+        <h2 id="new">오늘의 모자, 오늘의 무드</h2>
       </div>
-      <p class="section-note mb-0">매일 손이 가는 새로운 아이템을 만나보세요.</p>
+      <p class="section-note mb-0">하나씩 다른 매력, 전부 매일 쓰고 싶은 컬러.</p>
     </div>
 
     <div class="row g-4 product-grid">
@@ -39,14 +43,18 @@
       </div>
       {% else %}
       {% for product in products %}
-      <div class="col-12 col-sm-6 col-lg-3">
+      <div class="col-6 col-lg-3">
         <article class="card product-card border-0">
           <div class="product-image-wrap">
-            <img class="product-image" src="{{ product.thumbnail_url }}" alt="{{ product.name }}" loading="lazy">
+            <span class="product-index">0{{ loop.index }}</span>
+            <img class="product-image" src="{{ url_for('static', filename=product.image) }}" alt="{{ product.shade }} 버킷햇 {{ product.name }}" loading="lazy">
           </div>
           <div class="card-body px-0">
             <h3 class="product-name">{{ product.name }}</h3>
-            <p class="product-price">{{ product.price }}</p>
+            <div class="d-flex justify-content-between align-items-center gap-2">
+              <p class="product-shade mb-0">{{ product.shade }}</p>
+              <p class="product-price">{{ product.price }}</p>
+            </div>
           </div>
         </article>
       </div>
@@ -58,8 +66,8 @@
 
 <section class="brand-note">
   <div class="container text-center">
-    <p class="eyebrow">LESS, BUT BETTER</p>
-    <h2>나다운 선택이<br class="d-sm-none"> 가장 멋진 스타일이니까.</h2>
+    <p class="eyebrow"><span class="eyebrow-dot"></span> MADE TO GO PLACES</p>
+    <h2>가볍게 쓰고,<br class="d-sm-none"> 멀리 나가자!</h2>
   </div>
 </section>
 {% endblock %}

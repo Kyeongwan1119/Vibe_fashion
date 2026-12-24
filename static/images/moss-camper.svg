@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 800">
+  <rect width="640" height="800" fill="#e9eadc"/>
+  <circle cx="516" cy="126" r="104" fill="#d2d7bd"/>
+  <path d="M56 628c88-73 158-113 263-113s177 40 265 113v172H56z" fill="#daddca"/>
+  <ellipse cx="320" cy="590" rx="226" ry="40" fill="#293526" opacity=".14"/>
+  <path d="M216 327c7-62 40-110 104-122 64 12 97 60 104 122l24 143c-89 35-167 35-256 0z" fill="#718044"/>
+  <path d="M228 365c63 25 121 25 184 0l11 65c-68 27-138 27-206 0z" fill="#5c6e35"/>
+  <path d="M170 472c27-32 84-48 150-48s123 16 150 48l72 79c-138 59-306 59-444 0z" fill="#839452"/>
+  <path d="M174 488c95 44 197 44 292 0" fill="none" stroke="#a9b77d" stroke-linecap="round" stroke-width="8"/>
+  <path d="M224 333c65 25 127 25 192 0" fill="none" stroke="#aab684" stroke-linecap="round" stroke-width="7"/>
+  <path d="M270 263c30-18 70-18 100 0" fill="none" stroke="#8f9d65" stroke-linecap="round" stroke-width="6"/>
+  <rect x="296" y="376" width="48" height="35" rx="8" fill="#d6b86e"/>
+  <path d="M308 394h24" stroke="#6b7a3a" stroke-linecap="round" stroke-width="5"/>
+  <path d="m101 190 10 25 27 2-21 17 7 26-23-15-23 15 7-26-21-17 27-2z" fill="#c8233b"/>
+  <path d="m514 353 7 17 18 2-14 11 4 18-15-10-15 10 4-18-14-11 18-2z" fill="#3f6089"/>
+  <text x="320" y="710" fill="#26311f" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="5" text-anchor="middle">MOSS CAMPER</text>
+</svg>

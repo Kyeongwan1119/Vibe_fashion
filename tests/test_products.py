@@ -98,12 +98,13 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("현재 표시할 상품이 없습니다.".encode(), response.data)
 
-    def test_successful_response_renders_product(self):
-        product = {
-            "name": "테스트 상품",
-            "price": 49000,
-            "thumbnail_url": "https://example.com/product.jpg",
-        }
+    def test_successful_response_renders_bucket_hats_with_original_prices(self):
+        products = [
+            {"name": "기존 상품 1", "price": 49000, "thumbnail_url": "https://example.com/1.jpg"},
+            {"name": "기존 상품 2", "price": 52000, "thumbnail_url": "https://example.com/2.jpg"},
+            {"name": "기존 상품 3", "price": 55000, "thumbnail_url": "https://example.com/3.jpg"},
+            {"name": "기존 상품 4", "price": 58000, "thumbnail_url": "https://example.com/4.jpg"},
+        ]
         with (
             patch.dict(
                 os.environ,
@@ -115,15 +116,26 @@ class ProductRouteTests(unittest.TestCase):
             ),
             patch(
                 "routes.main.create_client",
-                return_value=self.make_supabase_client([product]),
+                return_value=self.make_supabase_client(products),
             ),
         ):
             response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("테스트 상품".encode(), response.data)
-        self.assertIn("49,000원".encode(), response.data)
-        self.assertIn("https://example.com/product.jpg".encode(), response.data)
+        for name, shade, price, image in (
+            ("Moss Camper", "올리브 그린", "49,000원", "moss-camper.svg"),
+            ("Cherry Fuzz", "체리 레드", "52,000원", "cherry-fuzz.svg"),
+            ("Denim Patchwork", "데님 블루", "55,000원", "denim-patchwork.svg"),
+            ("Midnight Gloss", "블랙", "58,000원", "midnight-gloss.svg"),
+        ):
+            self.assertIn(name.encode(), response.data)
+            self.assertIn(shade.encode(), response.data)
+            self.assertIn(price.encode(), response.data)
+            self.assertIn(
+                f'/static/images/{image}'.encode(),
+                response.data,
+            )
+        self.assertNotIn("https://example.com".encode(), response.data)
 
 
 if __name__ == "__main__":

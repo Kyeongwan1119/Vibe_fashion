@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 800">
+  <rect width="640" height="800" fill="#e4ebf0"/>
+  <path d="M0 168 178 0h150L0 316z" fill="#d2e0e8"/>
+  <path d="M466 0h174v176L294 496l-74-76z" fill="#d2e0e8"/>
+  <path d="M50 619c91-69 167-104 270-104s179 35 270 104v181H50z" fill="#cfdae0"/>
+  <ellipse cx="320" cy="592" rx="224" ry="39" fill="#243f59" opacity=".14"/>
+  <path d="M216 329c7-64 40-113 104-125 64 12 97 61 104 125l24 140c-89 35-167 35-256 0z" fill="#3f6089"/>
+  <path d="m220 357 79 31-20 66-80-31z" fill="#527ca5"/>
+  <path d="m347 377 76-28 12 73-78 27z" fill="#345679"/>
+  <path d="M228 366c63 25 121 25 184 0l11 65c-68 27-138 27-206 0z" fill="#355477"/>
+  <path d="M170 472c27-32 84-48 150-48s123 16 150 48l72 79c-138 59-306 59-444 0z" fill="#4a7095"/>
+  <path d="M174 488c95 44 197 44 292 0" fill="none" stroke="#9eb6c7" stroke-linecap="round" stroke-width="8"/>
+  <path d="M224 335c65 25 127 25 192 0" fill="none" stroke="#9eb6c7" stroke-linecap="round" stroke-width="7"/>
+  <path d="M270 264c30-18 70-18 100 0" fill="none" stroke="#7595ae" stroke-linecap="round" stroke-width="6"/>
+  <rect x="296" y="376" width="48" height="35" rx="8" fill="#f0c95e"/>
+  <path d="M308 394h24" stroke="#3f6089" stroke-linecap="round" stroke-width="5"/>
+  <path d="m106 181 10 25 27 2-21 17 7 26-23-15-23 15 7-26-21-17 27-2z" fill="#c8233b"/>
+  <text x="320" y="710" fill="#263f59" font-family="Arial,sans-serif" font-size="19" font-weight="700" letter-spacing="4" text-anchor="middle">DENIM PATCHWORK</text>
+</svg>

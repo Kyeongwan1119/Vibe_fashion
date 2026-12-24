@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 690">
+  <rect width="900" height="690" rx="22" fill="#f1eee3"/>
+  <circle cx="703" cy="167" r="117" fill="#e2dfce"/>
+  <path d="M0 541c160-56 283-80 449-80 159 0 305 31 451 91v138H0z" fill="#e8e4d5"/>
+  <path d="m169 181 12 31 34 3-26 22 8 34-28-19-29 19 9-34-27-22 35-3z" fill="#c8233b"/>
+  <path d="m738 357 9 22 24 2-18 15 6 23-21-13-20 13 6-23-18-15 24-2z" fill="#3f6089"/>
+  <ellipse cx="452" cy="548" rx="293" ry="52" fill="#28311d" opacity=".17"/>
+  <path d="M319 234c10-82 52-145 133-160 81 15 123 78 133 160l31 177c-112 44-216 44-328 0z" fill="#718044"/>
+  <path d="M334 282c76 30 160 30 236 0l15 81c-88 35-178 35-266 0z" fill="#5c6e35"/>
+  <path d="M260 416c34-40 106-60 192-60s158 20 192 60l91 99c-177 76-389 76-566 0z" fill="#839452"/>
+  <path d="M266 436c119 55 253 55 372 0" fill="none" stroke="#aab783" stroke-linecap="round" stroke-width="10"/>
+  <path d="M328 245c82 32 166 32 248 0" fill="none" stroke="#acb988" stroke-linecap="round" stroke-width="9"/>
+  <path d="M387 156c38-23 92-23 130 0" fill="none" stroke="#929f69" stroke-linecap="round" stroke-width="8"/>
+  <rect x="422" y="298" width="60" height="43" rx="10" fill="#d6b86e"/>
+  <path d="M437 319h30" stroke="#6b7a3a" stroke-linecap="round" stroke-width="6"/>
+  <text x="451" y="632" fill="#323a27" font-family="Arial,sans-serif" font-size="17" font-weight="700" letter-spacing="5" text-anchor="middle">VIBE · HAT CLUB</text>
+</svg>
