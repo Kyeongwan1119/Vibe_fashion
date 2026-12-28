@@ -166,6 +166,83 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIn("error=email_not_confirmed", response.location)
         self.assertIn("이메일 인증".encode(), self.client.get(response.location).data)
 
+    def test_microsoft_route_starts_azure_oauth_with_pkce_storage(self):
+        oauth_url = "https://example.supabase.co/auth/v1/authorize?provider=azure"
+
+        def start_oauth(credentials):
+            self.assertEqual(credentials["provider"], "azure")
+            options = self.supabase_factory.call_args.kwargs["options"]
+            options.storage.set_item(CODE_VERIFIER_KEY, "oauth-verifier")
+            return SimpleNamespace(url=oauth_url)
+
+        self.supabase.auth.sign_in_with_oauth.side_effect = start_oauth
+
+        response = self.client.get("/auth/microsoft")
+
+        self.assertEqual(response.location, oauth_url)
+        self.supabase.auth.sign_in_with_oauth.assert_called_once_with({
+            "provider": "azure",
+            "options": {
+                "redirect_to": "http://localhost/auth/callback",
+                "scopes": "email",
+            },
+        })
+        with self.client.session_transaction() as state:
+            self.assertEqual(state[CODE_VERIFIER_KEY], "oauth-verifier")
+
+    def test_oauth_callback_exchanges_code_and_saves_user_identity(self):
+        self.supabase.auth.exchange_code_for_session.return_value = SimpleNamespace(
+            user=SimpleNamespace(id="microsoft-user", email="user@example.com"),
+            session=SimpleNamespace(
+                access_token="access-secret",
+                refresh_token="refresh-secret",
+            ),
+        )
+        with self.client.session_transaction() as state:
+            state[CODE_VERIFIER_KEY] = "oauth-verifier"
+
+        response = self.client.get("/auth/callback?code=fake-code")
+
+        self.assertEqual(response.location, "/mypage")
+        self.supabase.auth.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "fake-code"}
+        )
+        with self.client.session_transaction() as state:
+            self.assertEqual(state["user_id"], "microsoft-user")
+            self.assertEqual(state["email"], "user@example.com")
+            self.assertNotIn(CODE_VERIFIER_KEY, state)
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
+        self.assertEqual(self.client.get("/mypage").status_code, 200)
+
+    def test_oauth_callback_requires_code_and_matching_pkce_verifier(self):
+        missing_code = self.client.get("/auth/callback")
+        self.assertEqual(missing_code.location, "/auth/login?error=callback_failed")
+        self.supabase.auth.exchange_code_for_session.assert_not_called()
+
+        missing_verifier = self.client.get("/auth/callback?code=fake-code")
+        self.assertEqual(
+            missing_verifier.location, "/auth/login?error=callback_failed"
+        )
+        self.supabase.auth.exchange_code_for_session.assert_not_called()
+
+        with self.client.session_transaction() as state:
+            state[CODE_VERIFIER_KEY] = "oauth-verifier"
+        failed_exchange = AuthApiError("sensitive provider detail", 400, None)
+        self.supabase.auth.exchange_code_for_session.side_effect = failed_exchange
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            response = self.client.get("/auth/callback?code=fake-code")
+
+        self.assertEqual(response.location, "/auth/login?error=callback_failed")
+        self.assertNotIn("fake-code", captured.output[0])
+        self.assertNotIn("sensitive provider detail", captured.output[0])
+        with self.client.session_transaction() as state:
+            self.assertNotIn(CODE_VERIFIER_KEY, state)
+
+    def test_login_page_has_microsoft_oauth_link(self):
+        response = self.client.get("/auth/login")
+        self.assertIn(b'href="/auth/microsoft"', response.data)
+
     def test_signup_sends_redirect_and_shows_completion(self):
         response = self.post("/auth/signup", {
             "email": "user@example.com", "password": "pw", "password_confirm": "pw",

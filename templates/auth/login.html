@@ -3,5 +3,6 @@
 {% block fields %}
 <div class="mb-3"><label class="form-label" for="email">이메일</label><input class="form-control" id="email" name="email" type="email" autocomplete="email" required></div>
 <div class="mb-3"><label class="form-label" for="password">비밀번호</label><input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required></div>
+<a class="btn btn-outline-dark w-100 mb-3" href="{{ url_for('auth.microsoft_login') }}">Microsoft로 로그인</a>
 {% endblock %}
 {% block submit_label %}로그인{% endblock %}

@@ -23,6 +23,8 @@ MESSAGES = {
     "invalid_input": "입력한 정보를 확인해 주세요.",
     "password_mismatch": "비밀번호가 일치하지 않습니다.",
     "auth_error": "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "oauth_failed": "Microsoft 로그인을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "callback_failed": "소셜 로그인 인증에 실패했습니다. 다시 로그인해 주세요.",
     "login_required": "로그인이 필요합니다.",
     "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
     "reset_sent": (
@@ -188,8 +190,27 @@ def save_session(result, recovery=False):
         session["password_recovery"] = True
     else:
         session["user_id"] = str(result.user.id)
+        email = getattr(result.user, "email", None)
+        if email:
+            session["email"] = email
     current_app.session_interface.regenerate(session)
     FlaskSessionStorage().move_auth_session(old_sid, getattr(session, "sid", None))
+
+
+def is_valid_auth_code(code):
+    return bool(code) and len(code) <= 2048 and code == code.strip() and code.isprintable()
+
+
+def exchange_auth_code(code, recovery=False):
+    storage = FlaskSessionStorage()
+    verifier = storage.get_item(CODE_VERIFIER_KEY)
+    is_recovery_verifier = bool(verifier and verifier.endswith("/PASSWORD_RECOVERY"))
+    if not verifier or is_recovery_verifier != recovery:
+        raise ValueError("요청에 대응하는 PKCE verifier가 없습니다.")
+    try:
+        return get_client().auth.exchange_code_for_session({"auth_code": code})
+    finally:
+        storage.remove_item(CODE_VERIFIER_KEY)
 
 
 def auth_error(error):
@@ -227,6 +248,48 @@ def login():
             return redirect(url_for("auth.login", error=auth_error(error)))
         return redirect("/mypage")
     return render_form("auth/login.html")
+
+
+@auth.get("/microsoft")
+def microsoft_login():
+    try:
+        response = get_client().auth.sign_in_with_oauth({
+            "provider": "azure",
+            "options": {
+                "redirect_to": site_url() + "/auth/callback",
+                "scopes": "email",
+            },
+        })
+        if not response.url:
+            raise ValueError("Supabase OAuth 응답에 URL이 없습니다.")
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning(
+            "Microsoft OAuth 시작 실패 (%s).", type(error).__name__
+        )
+        return redirect(url_for("auth.login", error="oauth_failed"))
+    return redirect(response.url)
+
+
+@auth.get("/callback")
+def callback():
+    code = request.args.get("code", "")
+    if (
+        not is_valid_auth_code(code)
+        or len(request.args.getlist("code")) != 1
+        or request.args.get("error")
+    ):
+        return redirect(url_for("auth.login", error="callback_failed"))
+    try:
+        result = exchange_auth_code(code)
+        if not result.user or not getattr(result.user, "email", None):
+            raise ValueError("Supabase OAuth 응답에 이메일이 없습니다.")
+        save_session(result)
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning(
+            "소셜 로그인 콜백 실패 (%s).", type(error).__name__
+        )
+        return redirect(url_for("auth.login", error="callback_failed"))
+    return redirect("/mypage")
 
 
 @auth.post("/logout")
@@ -292,11 +355,8 @@ def confirm():
     token_type = request.args.get("type", "")
     if "code" in request.args:
         if (
-            not code
+            not is_valid_auth_code(code)
             or len(request.args.getlist("code")) != 1
-            or len(code) > 2048
-            or code != code.strip()
-            or not code.isprintable()
             or token_hash
             or token_type
         ):
@@ -305,17 +365,13 @@ def confirm():
         if not verifier or verifier.endswith("/PASSWORD_RECOVERY"):
             return redirect(url_for("auth.login", error="invalid_link"))
         try:
-            result = get_client().auth.exchange_code_for_session(
-                {"auth_code": code}
-            )
+            result = exchange_auth_code(code)
             save_session(result)
         except (AuthError, httpx.HTTPError, ValueError) as error:
             current_app.logger.warning(
                 "PKCE 이메일 인증 실패 (%s).", type(error).__name__
             )
             return redirect(url_for("auth.login", error="invalid_link"))
-        finally:
-            FlaskSessionStorage().remove_item(CODE_VERIFIER_KEY)
         return redirect("/mypage")
     if not request.args:
         if "csrf_token" not in session:
@@ -372,11 +428,8 @@ def reset_password():
         code = request.args.get("code", "")
         verifier = FlaskSessionStorage().get_item(CODE_VERIFIER_KEY)
         if (
-            not code
+            not is_valid_auth_code(code)
             or len(request.args.getlist("code")) != 1
-            or len(code) > 2048
-            or code != code.strip()
-            or not code.isprintable()
             or request.args.get("token_hash")
             or request.args.get("type")
             or not verifier
@@ -384,17 +437,13 @@ def reset_password():
         ):
             return redirect(url_for("auth.forgot_password", error="invalid_link"))
         try:
-            result = get_client().auth.exchange_code_for_session(
-                {"auth_code": code}
-            )
+            result = exchange_auth_code(code, recovery=True)
             save_session(result, recovery=True)
         except (AuthError, httpx.HTTPError, ValueError) as error:
             current_app.logger.warning(
                 "PKCE 비밀번호 재설정 인증 실패 (%s).", type(error).__name__
             )
             return redirect(url_for("auth.forgot_password", error="invalid_link"))
-        finally:
-            FlaskSessionStorage().remove_item(CODE_VERIFIER_KEY)
         return redirect(url_for("auth.reset_password"))
     if not session.get("password_recovery"):
         return redirect(url_for("auth.forgot_password", error="reset_required"))

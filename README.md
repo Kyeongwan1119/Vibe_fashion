@@ -29,8 +29,13 @@
 - `SITE_URL`은 사용자가 실제로 접속하는 주소와 같은 hostname을 사용합니다.
   예를 들어 `127.0.0.1`로 접속하면 `SITE_URL`도 `127.0.0.1`로 설정하고,
   `localhost`로 접속하면 `localhost`로 설정합니다. Supabase Auth의 URL
-  Configuration 허용 Redirect URL에 `<SITE_URL>/auth/confirm`과
-  `<SITE_URL>/auth/reset-password`를 모두 추가합니다.
+  Configuration 허용 Redirect URL에 `<SITE_URL>/auth/confirm`,
+  `<SITE_URL>/auth/reset-password`, `<SITE_URL>/auth/callback`을 모두 추가합니다.
+- Microsoft 소셜 로그인을 사용하려면 Supabase Auth의 Azure provider를 활성화하고
+  Client ID와 Client Secret을 설정하세요. Supabase 대시보드가 안내하는 Azure
+  애플리케이션의 redirect URI도 등록해야 합니다. 로그인 화면의 Microsoft 버튼은
+  Azure provider로 이동하며, MS와 Kakao OAuth는 `/auth/callback`을 공용으로
+  사용합니다.
 - 가입 확인 및 비밀번호 재설정 메일 템플릿은 기본 `{{ .ConfirmationURL }}`을
   그대로 사용합니다. PKCE 인증 코드는 해당 이메일 요청을 시작한 같은 브라우저의
   서버 세션에 보관된 verifier와 교환합니다. verifier가 없는 다른 브라우저에서는
@@ -40,4 +45,5 @@
   인증 페이지에서 URL fragment가 전달되는 기존 링크는 브라우저가 fragment를
   서버에 POST한 뒤 주소에서 제거합니다.
 - 로그아웃하면 현재 브라우저의 서버 세션을 삭제하고 Supabase의 현재 세션을
-  종료합니다. Supabase 연결 실패 시 로컬 로그아웃과 함께 오류를 표시합니다.
+  종료합니다. 로그아웃 요청은 CSRF 보호를 위해 POST로 처리합니다. Supabase 연결
+  실패 시 로컬 로그아웃과 함께 오류를 표시합니다.
