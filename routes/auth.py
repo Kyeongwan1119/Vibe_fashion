@@ -22,6 +22,8 @@ MESSAGES = {
     "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
     "reset_sent": "계정이 존재하면 비밀번호 재설정 메일을 보내드립니다.",
     "password_changed": "비밀번호가 변경되었습니다. 다시 로그인해 주세요.",
+    "email_confirmed": "이메일 인증이 완료되었습니다. 로그인해 주세요.",
+    "logout_partial": "이 기기에서는 로그아웃했지만 인증 서버 로그아웃은 완료되지 않았습니다.",
 }
 
 
@@ -127,6 +129,27 @@ def login():
     return render_form("auth/login.html")
 
 
+@auth.post("/logout")
+@login_required
+def logout():
+    try:
+        access_token = session.get("access_token")
+        refresh_token = session.get("refresh_token")
+        if not access_token or not refresh_token:
+            raise ValueError("로그아웃에 필요한 인증 세션이 없습니다.")
+        client = get_client()
+        result = client.auth.set_session(access_token, refresh_token)
+        if not result.session:
+            raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
+        client.auth.sign_out({"scope": "local"})
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning("Supabase 로그아웃 실패 (%s).", type(error).__name__)
+        session.clear()
+        return redirect(url_for("auth.login", error="logout_partial"))
+    session.clear()
+    return redirect(url_for("main.home"))
+
+
 @auth.route("/signup", methods=["GET", "POST"])
 def signup():
     if request.method == "POST":
@@ -153,10 +176,35 @@ def signup_complete():
     return render_template("auth/signup_complete.html")
 
 
-@auth.get("/confirm")
+@auth.route("/confirm", methods=["GET", "POST"])
 def confirm():
+    if request.method == "POST":
+        access_token = request.form.get("access_token", "")
+        if not access_token:
+            return redirect(url_for("auth.login", error="invalid_link"))
+        try:
+            result = get_client().auth.get_user(access_token)
+            if not result or not result.user or not result.user.email_confirmed_at:
+                raise ValueError("이메일 인증이 완료되지 않았습니다.")
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            current_app.logger.warning("이메일 링크 인증 실패 (%s).", type(error).__name__)
+            return redirect(url_for("auth.login", error="invalid_link"))
+        return redirect(url_for("auth.login", success="email_confirmed"))
+
     token_hash = request.args.get("token_hash", "")
     token_type = request.args.get("type", "")
+    if not request.args:
+        if "csrf_token" not in session:
+            session["csrf_token"] = secrets.token_urlsafe(32)
+        response = current_app.make_response(render_template(
+            "auth/confirm.html", csrf_token=session["csrf_token"]
+        ))
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'unsafe-inline'; "
+            "style-src https://cdn.jsdelivr.net; form-action 'self'; "
+            "base-uri 'none'; frame-ancestors 'none'"
+        )
+        return response
     if not token_hash or token_type not in ("email", "recovery"):
         return redirect(url_for("auth.login", error="invalid_link"))
     try:
