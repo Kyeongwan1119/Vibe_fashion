@@ -126,6 +126,23 @@ class AuthRouteTests(unittest.TestCase):
         })
         self.assertIn("인증 메일을 보냈습니다".encode(), self.client.get(response.location).data)
 
+    def test_signup_failure_logs_auth_code_without_error_message(self):
+        self.supabase.auth.sign_up.side_effect = AuthApiError(
+            "sensitive error details", 422, "email_address_invalid"
+        )
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            response = self.post("/auth/signup", {
+                "email": "user@example.com",
+                "password": "pw",
+                "password_confirm": "pw",
+            })
+
+        self.assertIn("error=auth_error", response.location)
+        self.assertIn("status=422", captured.output[0])
+        self.assertIn("code=email_address_invalid", captured.output[0])
+        self.assertNotIn("sensitive error details", captured.output[0])
+        self.assertNotIn("user@example.com", captured.output[0])
+
     def test_password_mismatch_does_not_send_signup(self):
         response = self.post("/auth/signup", {
             "email": "user@example.com", "password": "pw", "password_confirm": "other",

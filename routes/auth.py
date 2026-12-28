@@ -102,12 +102,21 @@ def save_session(result, recovery=False):
 
 
 def auth_error(error):
-    current_app.logger.warning("Supabase 인증 요청 실패 (%s).", type(error).__name__)
     if isinstance(error, AuthApiError):
+        current_app.logger.warning(
+            "Supabase 인증 요청 실패 (type=%s, status=%s, code=%s).",
+            type(error).__name__,
+            error.status,
+            error.code or "unknown",
+        )
         if error.code == "email_not_confirmed":
             return "email_not_confirmed"
         if error.code == "invalid_credentials":
             return "invalid_credentials"
+    else:
+        current_app.logger.warning(
+            "Supabase 인증 요청 실패 (type=%s).", type(error).__name__
+        )
     return "auth_error"
 
 
