@@ -1,0 +1,7 @@
+{% extends "auth/form_base.html" %}
+{% block form_title %}로그인{% endblock %}
+{% block fields %}
+<div class="mb-3"><label class="form-label" for="email">이메일</label><input class="form-control" id="email" name="email" type="email" autocomplete="email" required></div>
+<div class="mb-3"><label class="form-label" for="password">비밀번호</label><input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required></div>
+{% endblock %}
+{% block submit_label %}로그인{% endblock %}

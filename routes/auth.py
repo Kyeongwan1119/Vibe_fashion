@@ -1,0 +1,220 @@
+"""이메일 회원 인증 라우트."""
+
+import os
+import secrets
+from functools import wraps
+
+import httpx
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
+from supabase import ClientOptions, create_client
+from supabase_auth.errors import AuthApiError, AuthError
+
+auth = Blueprint("auth", __name__, url_prefix="/auth")
+
+MESSAGES = {
+    "email_not_confirmed": "이메일 인증을 완료해 주세요.",
+    "invalid_credentials": "이메일 또는 비밀번호를 확인해 주세요.",
+    "invalid_link": "인증 링크가 유효하지 않거나 만료되었습니다.",
+    "invalid_input": "입력한 정보를 확인해 주세요.",
+    "password_mismatch": "비밀번호가 일치하지 않습니다.",
+    "auth_error": "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "login_required": "로그인이 필요합니다.",
+    "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
+    "reset_sent": "계정이 존재하면 비밀번호 재설정 메일을 보내드립니다.",
+    "password_changed": "비밀번호가 변경되었습니다. 다시 로그인해 주세요.",
+}
+
+
+@auth.before_request
+def ensure_auth_configured():
+    if not current_app.config.get("AUTH_ENABLED"):
+        current_app.logger.error("서버 측 인증 세션이 설정되지 않았습니다.")
+        abort(503, description="인증 서비스를 사용할 수 없습니다.")
+    if request.method == "POST":
+        token = session.get("csrf_token", "")
+        supplied = request.form.get("csrf_token", "")
+        if not token or not secrets.compare_digest(token, supplied):
+            abort(400, description="요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.")
+
+
+@auth.after_request
+def protect_auth_response(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("user_id"):
+            return redirect(url_for("auth.login", error="login_required"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def get_client():
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    if not url or not key:
+        current_app.logger.error("Supabase 인증 환경 변수가 설정되지 않았습니다.")
+        abort(503, description="인증 서비스를 사용할 수 없습니다.")
+    # 이메일의 토큰 해시를 서버에서 직접 검증하고 토큰 갱신도 요청마다 관리합니다.
+    return create_client(
+        url,
+        key,
+        options=ClientOptions(
+            flow_type="implicit", auto_refresh_token=False, persist_session=False
+        ),
+    )
+
+
+def render_form(template):
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    return render_template(
+        template,
+        csrf_token=session["csrf_token"],
+        error=MESSAGES.get(request.args.get("error")),
+        success=MESSAGES.get(request.args.get("success")),
+    )
+
+
+def site_url():
+    return os.getenv("SITE_URL", "http://localhost:5000").rstrip("/")
+
+
+def save_session(result, recovery=False):
+    if not result.user or not result.session:
+        raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
+    session.clear()
+    session["csrf_token"] = secrets.token_urlsafe(32)
+    session["access_token"] = result.session.access_token
+    session["refresh_token"] = result.session.refresh_token
+    if recovery:
+        session["password_recovery"] = True
+    else:
+        session["user_id"] = str(result.user.id)
+    current_app.session_interface.regenerate(session)
+
+
+def auth_error(error):
+    current_app.logger.warning("Supabase 인증 요청 실패 (%s).", type(error).__name__)
+    if isinstance(error, AuthApiError):
+        if error.code == "email_not_confirmed":
+            return "email_not_confirmed"
+        if error.code == "invalid_credentials":
+            return "invalid_credentials"
+    return "auth_error"
+
+
+@auth.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        if not email or not password:
+            return redirect(url_for("auth.login", error="invalid_input"))
+        try:
+            result = get_client().auth.sign_in_with_password(
+                {"email": email, "password": password}
+            )
+            save_session(result)
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            return redirect(url_for("auth.login", error=auth_error(error)))
+        return redirect("/mypage")
+    return render_form("auth/login.html")
+
+
+@auth.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        if not email or not password:
+            return redirect(url_for("auth.signup", error="invalid_input"))
+        if password != request.form.get("password_confirm", ""):
+            return redirect(url_for("auth.signup", error="password_mismatch"))
+        try:
+            get_client().auth.sign_up({
+                "email": email,
+                "password": password,
+                "options": {"email_redirect_to": site_url() + "/auth/confirm"},
+            })
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            return redirect(url_for("auth.signup", error=auth_error(error)))
+        return redirect(url_for("auth.signup_complete"))
+    return render_form("auth/signup.html")
+
+
+@auth.get("/signup-complete")
+def signup_complete():
+    return render_template("auth/signup_complete.html")
+
+
+@auth.get("/confirm")
+def confirm():
+    token_hash = request.args.get("token_hash", "")
+    token_type = request.args.get("type", "")
+    if not token_hash or token_type not in ("email", "recovery"):
+        return redirect(url_for("auth.login", error="invalid_link"))
+    try:
+        result = get_client().auth.verify_otp(
+            {"token_hash": token_hash, "type": token_type}
+        )
+        save_session(result, recovery=token_type == "recovery")
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning("이메일 링크 인증 실패 (%s).", type(error).__name__)
+        return redirect(url_for("auth.login", error="invalid_link"))
+    if token_type == "recovery":
+        return redirect(url_for("auth.reset_password"))
+    return redirect("/mypage")
+
+
+@auth.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        if not email:
+            return redirect(url_for("auth.forgot_password", error="invalid_input"))
+        try:
+            get_client().auth.reset_password_for_email(
+                email, {"redirect_to": site_url() + "/auth/confirm"}
+            )
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            return redirect(url_for("auth.forgot_password", error=auth_error(error)))
+        return redirect(url_for("auth.forgot_password", success="reset_sent"))
+    return render_form("auth/forgot_password.html")
+
+
+@auth.route("/reset-password", methods=["GET", "POST"])
+def reset_password():
+    if not session.get("password_recovery"):
+        return redirect(url_for("auth.forgot_password", error="reset_required"))
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        if not password:
+            return redirect(url_for("auth.reset_password", error="invalid_input"))
+        if password != request.form.get("password_confirm", ""):
+            return redirect(url_for("auth.reset_password", error="password_mismatch"))
+        try:
+            client = get_client()
+            refreshed = client.auth.set_session(
+                session["access_token"], session["refresh_token"]
+            )
+            if not refreshed.session:
+                raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
+            session["access_token"] = refreshed.session.access_token
+            session["refresh_token"] = refreshed.session.refresh_token
+            client.auth.update_user({"password": password})
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            return redirect(url_for("auth.reset_password", error=auth_error(error)))
+        session.clear()
+        return redirect(url_for("auth.login", success="password_changed"))
+    return render_form("auth/reset_password.html")
+
+
+@login_required
+def mypage():
+    return render_template("auth/mypage.html")

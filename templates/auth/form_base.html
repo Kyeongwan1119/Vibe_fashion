@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{% block form_title %}{% endblock %} | VIBE-FASHION{% endblock %}
+{% block content %}
+<div class="container py-5">
+  <div class="row justify-content-center">
+    <div class="col-md-8 col-lg-5">
+      <h1 class="h3 mb-4">{{ self.form_title() }}</h1>
+      {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+      {% if success %}<div class="alert alert-success" role="status">{{ success }}</div>{% endif %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% block fields %}{% endblock %}
+        <button type="submit" class="btn btn-dark w-100">{% block submit_label %}{% endblock %}</button>
+      </form>
+      <div class="d-flex flex-wrap gap-3 mt-4">
+        <a href="{{ url_for('auth.login') }}">로그인</a>
+        <a href="{{ url_for('auth.signup') }}">회원가입</a>
+        <a href="{{ url_for('auth.forgot_password') }}">비밀번호 찾기</a>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
