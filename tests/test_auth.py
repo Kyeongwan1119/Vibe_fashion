@@ -462,13 +462,57 @@ class AuthRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "FLASK_SECRET_KEY": "test-flask-secret-key",
             "SESSION_FILE_DIR": self.directory.name,
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
         }, clear=True), patch("app_factory.load_dotenv"):
             app = create_app()
         self.assertEqual(app.test_client().get("/auth/login").status_code, 200)
 
+    def test_azure_uses_persistent_home_for_session_directory(self):
+        with patch.dict(os.environ, {
+            "SECRET_KEY": "test-secret-key",
+            "HOME": self.directory.name,
+            "WEBSITE_SITE_NAME": "vibe-fashion-test",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+
+        expected_dir = os.path.join(
+            self.directory.name, "data", "vibe-fashion", "sessions"
+        )
+        self.assertTrue(app.config["AUTH_ENABLED"])
+        self.assertEqual(app.config["SESSION_FILE_DIR"], expected_dir)
+        self.assertTrue(os.path.isdir(expected_dir))
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 200)
+
+    def test_azure_without_secret_key_keeps_auth_disabled(self):
+        with patch.dict(os.environ, {
+            "HOME": self.directory.name,
+            "WEBSITE_INSTANCE_ID": "instance-test",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+
+        self.assertFalse(app.config["AUTH_ENABLED"])
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
+
+    def test_auth_is_disabled_when_supabase_environment_is_missing(self):
+        with patch.dict(os.environ, {
+            "SECRET_KEY": "test-secret-key",
+            "SESSION_FILE_DIR": self.directory.name,
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+
+        self.assertFalse(app.config["AUTH_ENABLED"])
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
+
     def test_flask_secret_key_without_session_directory_keeps_auth_disabled(self):
         with patch.dict(os.environ, {
             "FLASK_SECRET_KEY": "test-flask-secret-key",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
         }, clear=True), patch("app_factory.load_dotenv"):
             app = create_app()
         self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
@@ -478,6 +522,8 @@ class AuthRouteTests(unittest.TestCase):
             "SECRET_KEY": "primary-secret",
             "FLASK_SECRET_KEY": "alternate-secret",
             "SESSION_FILE_DIR": self.directory.name,
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
         }, clear=True), patch("app_factory.load_dotenv"):
             app = create_app()
         self.assertEqual(app.config["SECRET_KEY"], "primary-secret")

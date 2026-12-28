@@ -17,15 +17,18 @@
 ## 이메일 인증 설정
 
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, 충분히 긴 임의의 `SECRET_KEY`
-  또는 `FLASK_SECRET_KEY`, `SITE_URL`을 환경 변수로 설정합니다. 두 비밀키
+  또는 `FLASK_SECRET_KEY`, `SITE_URL`을 환경 변수로 설정합니다. Azure App
+  Service에서는 이 값을 Configuration의 Application settings에도 등록하세요.
+  두 비밀키
   이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`을 설정하지
   않으면 현재 요청 origin을 사용합니다. 운영 환경에서는 HTTPS 주소를 설정하세요.
-- `SESSION_FILE_DIR`을 소스 저장소 외부의 **기존 절대 경로**로 설정합니다.
-  미리 디렉터리를 만들고 앱 계정만 읽고 쓸 수 있도록 권한을 제한하세요
-  (Linux: `chmod 700`, Windows: 해당 계정만 허용하는 ACL). Azure App
-  Service에서는 임시 디렉터리 대신 영구 저장소 경로를 사용합니다. 이 파일
-  세션은 인스턴스 간 공유되지 않으므로 여러 인스턴스로 확장하기 전에
-  공유 세션 저장소 설계를 확인해야 합니다. 설정이 없으면 인증은 비활성화됩니다.
+- `SESSION_FILE_DIR`은 소스 저장소 밖의 절대 경로로 지정합니다. 디렉터리가
+  없으면 앱이 만들고 Linux에서는 소유자 전용 권한을 적용합니다. Azure App
+  Service에서 이 설정을 생략하면 `HOME/data/vibe-fashion/sessions`를 사용합니다.
+  App Service의 지속형 저장소가 활성화되어 있는지 확인하세요. 파일 세션은
+  인스턴스 간 공유 방식에 의존하므로 여러 인스턴스로 확장하기 전에 공유 세션
+  저장소를 구성해야 합니다. 필수 Supabase 키, secret key 또는 세션 경로가
+  없으면 인증을 비활성화하고 로그에 누락된 설정 이름을 남깁니다.
 - `SITE_URL`은 사용자가 실제로 접속하는 주소와 같은 hostname을 사용합니다.
   예를 들어 `127.0.0.1`로 접속하면 `SITE_URL`도 `127.0.0.1`로 설정하고,
   `localhost`로 접속하면 `localhost`로 설정합니다. Supabase Auth의 URL
