@@ -3,6 +3,7 @@
 {% block content %}
 <div class="container py-5">
   <div class="alert alert-success" role="status">인증 메일을 보냈습니다. 메일의 링크를 눌러 인증해 주세요.</div>
+  <p class="text-body-secondary">인증 링크는 가입을 시작한 같은 브라우저에서 열어 주세요.</p>
   <a class="btn btn-dark" href="{{ url_for('auth.login') }}">로그인</a>
 </div>
 {% endblock %}

@@ -3,13 +3,18 @@
 import os
 import secrets
 from functools import wraps
+from urllib.parse import urlsplit
 
 import httpx
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
 from supabase import ClientOptions, create_client
+from supabase_auth._sync.storage import SyncSupportedStorage
 from supabase_auth.errors import AuthApiError, AuthError
 
 auth = Blueprint("auth", __name__, url_prefix="/auth")
+
+AUTH_STORAGE_KEY = "supabase.auth.token"
+CODE_VERIFIER_KEY = f"{AUTH_STORAGE_KEY}-code-verifier"
 
 MESSAGES = {
     "email_not_confirmed": "이메일 인증을 완료해 주세요.",
@@ -20,10 +25,14 @@ MESSAGES = {
     "auth_error": "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "login_required": "로그인이 필요합니다.",
     "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
-    "reset_sent": "계정이 존재하면 비밀번호 재설정 메일을 보내드립니다.",
+    "reset_sent": (
+        "계정이 존재하면 메일을 보냅니다. 링크는 요청을 시작한 같은 브라우저에서 "
+        "열어 주세요."
+    ),
     "password_changed": "비밀번호가 변경되었습니다. 다시 로그인해 주세요.",
     "email_confirmed": "이메일 인증이 완료되었습니다. 로그인해 주세요.",
     "logout_partial": "이 기기에서는 로그아웃했지만 인증 서버 로그아웃은 완료되지 않았습니다.",
+    "callback_host_mismatch": "인증 링크는 요청을 시작한 주소와 같은 호스트에서 열어 주세요.",
 }
 
 
@@ -56,18 +65,79 @@ def login_required(view):
     return wrapped
 
 
+class FlaskSessionStorage(SyncSupportedStorage):
+    """PKCE verifier는 Flask 세션에, 인증 세션은 별도 서버 캐시에 저장합니다."""
+
+    def _cache(self):
+        cache = getattr(current_app.session_interface, "cache", None)
+        if cache is None:
+            raise RuntimeError("인증 세션을 저장할 서버 캐시가 없습니다.")
+        return cache
+
+    @staticmethod
+    def _token_cache_key(sid):
+        if not sid:
+            raise RuntimeError("인증 세션 식별자가 없습니다.")
+        return f"supabase-auth-session:{sid}"
+
+    def get_item(self, key):
+        if key.endswith("-code-verifier"):
+            return session.get(key)
+        if key == AUTH_STORAGE_KEY:
+            sid = getattr(session, "sid", None)
+            return self._cache().get(self._token_cache_key(sid))
+        return None
+
+    def set_item(self, key, value):
+        if key.endswith("-code-verifier"):
+            session[key] = value
+            return
+        if key == AUTH_STORAGE_KEY:
+            sid = getattr(session, "sid", None)
+            if not self._cache().set(
+                self._token_cache_key(sid),
+                value,
+                timeout=current_app.permanent_session_lifetime,
+            ):
+                raise RuntimeError("인증 세션을 서버 캐시에 저장하지 못했습니다.")
+
+    def remove_item(self, key):
+        if key.endswith("-code-verifier"):
+            session.pop(key, None)
+        elif key == AUTH_STORAGE_KEY:
+            sid = getattr(session, "sid", None)
+            self._cache().delete(self._token_cache_key(sid))
+
+    def move_auth_session(self, old_sid, new_sid):
+        if old_sid == new_sid:
+            return
+        cache = self._cache()
+        old_key = self._token_cache_key(old_sid)
+        auth_session = cache.get(old_key)
+        if auth_session is not None:
+            if not cache.set(
+                self._token_cache_key(new_sid),
+                auth_session,
+                timeout=current_app.permanent_session_lifetime,
+            ):
+                raise RuntimeError("인증 세션을 서버 캐시에 저장하지 못했습니다.")
+            cache.delete(old_key)
+
+
 def get_client():
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     if not url or not key:
         current_app.logger.error("Supabase 인증 환경 변수가 설정되지 않았습니다.")
         abort(503, description="인증 서비스를 사용할 수 없습니다.")
-    # 이메일의 토큰 해시를 서버에서 직접 검증하고 토큰 갱신도 요청마다 관리합니다.
     return create_client(
         url,
         key,
         options=ClientOptions(
-            flow_type="implicit", auto_refresh_token=False, persist_session=False
+            flow_type="pkce",
+            auto_refresh_token=False,
+            persist_session=True,
+            storage=FlaskSessionStorage(),
         ),
     )
 
@@ -84,21 +154,42 @@ def render_form(template):
 
 
 def site_url():
-    return os.getenv("SITE_URL", "http://localhost:5000").rstrip("/")
+    configured_url = os.getenv("SITE_URL")
+    base_url = configured_url or request.url_root
+    try:
+        parsed_url = urlsplit(base_url)
+        parsed_url.port
+        request_hostname = urlsplit(request.url_root).hostname
+    except ValueError:
+        current_app.logger.error("SITE_URL은 현재 요청과 같은 hostname의 올바른 origin이어야 합니다.")
+        abort(503, description=MESSAGES["callback_host_mismatch"])
+    if (
+        parsed_url.scheme not in ("http", "https")
+        or not parsed_url.hostname
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or parsed_url.path not in ("", "/")
+        or parsed_url.query
+        or parsed_url.fragment
+        or parsed_url.hostname.lower() != (request_hostname or "").lower()
+    ):
+        current_app.logger.error("SITE_URL은 현재 요청과 같은 hostname의 올바른 origin이어야 합니다.")
+        abort(503, description=MESSAGES["callback_host_mismatch"])
+    return f"{parsed_url.scheme}://{parsed_url.netloc}"
 
 
 def save_session(result, recovery=False):
     if not result.user or not result.session:
         raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
+    old_sid = getattr(session, "sid", None)
     session.clear()
     session["csrf_token"] = secrets.token_urlsafe(32)
-    session["access_token"] = result.session.access_token
-    session["refresh_token"] = result.session.refresh_token
     if recovery:
         session["password_recovery"] = True
     else:
         session["user_id"] = str(result.user.id)
     current_app.session_interface.regenerate(session)
+    FlaskSessionStorage().move_auth_session(old_sid, getattr(session, "sid", None))
 
 
 def auth_error(error):
@@ -142,19 +233,14 @@ def login():
 @login_required
 def logout():
     try:
-        access_token = session.get("access_token")
-        refresh_token = session.get("refresh_token")
-        if not access_token or not refresh_token:
-            raise ValueError("로그아웃에 필요한 인증 세션이 없습니다.")
         client = get_client()
-        result = client.auth.set_session(access_token, refresh_token)
-        if not result.session:
-            raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
         client.auth.sign_out({"scope": "local"})
     except (AuthError, httpx.HTTPError, ValueError) as error:
         current_app.logger.warning("Supabase 로그아웃 실패 (%s).", type(error).__name__)
+        FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
         session.clear()
         return redirect(url_for("auth.login", error="logout_partial"))
+    FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
     session.clear()
     return redirect(url_for("main.home"))
 
@@ -169,10 +255,11 @@ def signup():
         if password != request.form.get("password_confirm", ""):
             return redirect(url_for("auth.signup", error="password_mismatch"))
         try:
+            redirect_to = site_url() + "/auth/confirm"
             get_client().auth.sign_up({
                 "email": email,
                 "password": password,
-                "options": {"email_redirect_to": site_url() + "/auth/confirm"},
+                "options": {"email_redirect_to": redirect_to},
             })
         except (AuthError, httpx.HTTPError, ValueError) as error:
             return redirect(url_for("auth.signup", error=auth_error(error)))
@@ -200,8 +287,36 @@ def confirm():
             return redirect(url_for("auth.login", error="invalid_link"))
         return redirect(url_for("auth.login", success="email_confirmed"))
 
+    code = request.args.get("code", "")
     token_hash = request.args.get("token_hash", "")
     token_type = request.args.get("type", "")
+    if "code" in request.args:
+        if (
+            not code
+            or len(request.args.getlist("code")) != 1
+            or len(code) > 2048
+            or code != code.strip()
+            or not code.isprintable()
+            or token_hash
+            or token_type
+        ):
+            return redirect(url_for("auth.login", error="invalid_link"))
+        verifier = FlaskSessionStorage().get_item(CODE_VERIFIER_KEY)
+        if not verifier or verifier.endswith("/PASSWORD_RECOVERY"):
+            return redirect(url_for("auth.login", error="invalid_link"))
+        try:
+            result = get_client().auth.exchange_code_for_session(
+                {"auth_code": code}
+            )
+            save_session(result)
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            current_app.logger.warning(
+                "PKCE 이메일 인증 실패 (%s).", type(error).__name__
+            )
+            return redirect(url_for("auth.login", error="invalid_link"))
+        finally:
+            FlaskSessionStorage().remove_item(CODE_VERIFIER_KEY)
+        return redirect("/mypage")
     if not request.args:
         if "csrf_token" not in session:
             session["csrf_token"] = secrets.token_urlsafe(32)
@@ -214,7 +329,12 @@ def confirm():
             "base-uri 'none'; frame-ancestors 'none'"
         )
         return response
-    if not token_hash or token_type not in ("email", "recovery"):
+    if (
+        not token_hash
+        or len(request.args.getlist("token_hash")) != 1
+        or len(token_hash) > 2048
+        or token_type not in ("email", "recovery")
+    ):
         return redirect(url_for("auth.login", error="invalid_link"))
     try:
         result = get_client().auth.verify_otp(
@@ -236,8 +356,9 @@ def forgot_password():
         if not email:
             return redirect(url_for("auth.forgot_password", error="invalid_input"))
         try:
+            redirect_to = site_url() + "/auth/reset-password"
             get_client().auth.reset_password_for_email(
-                email, {"redirect_to": site_url() + "/auth/confirm"}
+                email, {"redirect_to": redirect_to}
             )
         except (AuthError, httpx.HTTPError, ValueError) as error:
             return redirect(url_for("auth.forgot_password", error=auth_error(error)))
@@ -247,6 +368,34 @@ def forgot_password():
 
 @auth.route("/reset-password", methods=["GET", "POST"])
 def reset_password():
+    if request.method == "GET" and "code" in request.args:
+        code = request.args.get("code", "")
+        verifier = FlaskSessionStorage().get_item(CODE_VERIFIER_KEY)
+        if (
+            not code
+            or len(request.args.getlist("code")) != 1
+            or len(code) > 2048
+            or code != code.strip()
+            or not code.isprintable()
+            or request.args.get("token_hash")
+            or request.args.get("type")
+            or not verifier
+            or not verifier.endswith("/PASSWORD_RECOVERY")
+        ):
+            return redirect(url_for("auth.forgot_password", error="invalid_link"))
+        try:
+            result = get_client().auth.exchange_code_for_session(
+                {"auth_code": code}
+            )
+            save_session(result, recovery=True)
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            current_app.logger.warning(
+                "PKCE 비밀번호 재설정 인증 실패 (%s).", type(error).__name__
+            )
+            return redirect(url_for("auth.forgot_password", error="invalid_link"))
+        finally:
+            FlaskSessionStorage().remove_item(CODE_VERIFIER_KEY)
+        return redirect(url_for("auth.reset_password"))
     if not session.get("password_recovery"):
         return redirect(url_for("auth.forgot_password", error="reset_required"))
     if request.method == "POST":
@@ -257,16 +406,10 @@ def reset_password():
             return redirect(url_for("auth.reset_password", error="password_mismatch"))
         try:
             client = get_client()
-            refreshed = client.auth.set_session(
-                session["access_token"], session["refresh_token"]
-            )
-            if not refreshed.session:
-                raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
-            session["access_token"] = refreshed.session.access_token
-            session["refresh_token"] = refreshed.session.refresh_token
             client.auth.update_user({"password": password})
         except (AuthError, httpx.HTTPError, ValueError) as error:
             return redirect(url_for("auth.reset_password", error=auth_error(error)))
+        FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
         session.clear()
         return redirect(url_for("auth.login", success="password_changed"))
     return render_form("auth/reset_password.html")

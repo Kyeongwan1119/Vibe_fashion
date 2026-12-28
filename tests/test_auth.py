@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
+from flask import request, session
 from supabase_auth.errors import AuthApiError
 
 from app_factory import create_app
+from routes.auth import AUTH_STORAGE_KEY, CODE_VERIFIER_KEY, FlaskSessionStorage
 
 
 class AuthRouteTests(unittest.TestCase):
@@ -19,13 +21,34 @@ class AuthRouteTests(unittest.TestCase):
             "SESSION_FILE_DIR": self.directory.name,
             "SUPABASE_URL": "https://example.supabase.co",
             "SUPABASE_PUBLISHABLE_KEY": "test-key",
-            "SITE_URL": "https://shop.example.com",
+            "SITE_URL": "http://localhost",
         }, clear=True)
         env.start()
         self.addCleanup(env.stop)
         with patch("app_factory.load_dotenv"):
             self.app = create_app()
         self.app.config["TESTING"] = True
+
+        def auth_storage_probe():
+            storage = FlaskSessionStorage()
+            action = request.args.get("action")
+            if action == "write":
+                storage.set_item(CODE_VERIFIER_KEY, "pkce-verifier")
+                storage.set_item(
+                    AUTH_STORAGE_KEY,
+                    '{"access_token":"access-secret","refresh_token":"refresh-secret"}',
+                )
+            elif action == "remove":
+                storage.remove_item(CODE_VERIFIER_KEY)
+            return "|".join((
+                storage.get_item(CODE_VERIFIER_KEY) or "",
+                str(AUTH_STORAGE_KEY in session),
+                storage.get_item(AUTH_STORAGE_KEY) or "",
+            ))
+
+        self.app.add_url_rule(
+            "/_test-auth-storage", view_func=auth_storage_probe
+        )
         self.client = self.app.test_client()
         self.supabase = Mock()
         factory = patch("routes.auth.create_client", return_value=self.supabase)
@@ -42,8 +65,15 @@ class AuthRouteTests(unittest.TestCase):
             data["csrf_token"] = state["csrf_token"]
         return self.client.post(url, data=data)
 
-    def test_login_stores_tokens_on_server_and_rotates_session(self):
-        self.supabase.auth.sign_in_with_password.return_value = self.result
+    def test_login_keeps_tokens_out_of_flask_session_and_rotates_session(self):
+        stored_session = '{"access_token":"access-secret","refresh_token":"refresh-secret"}'
+
+        def sign_in_with_password(_):
+            options = self.supabase_factory.call_args.kwargs["options"]
+            options.storage.set_item(AUTH_STORAGE_KEY, stored_session)
+            return self.result
+
+        self.supabase.auth.sign_in_with_password.side_effect = sign_in_with_password
         self.client.get("/auth/login")
         previous_cookie = self.client.get_cookie("session").value
         response = self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
@@ -52,16 +82,22 @@ class AuthRouteTests(unittest.TestCase):
         self.assertNotIn("access-secret", response.headers["Set-Cookie"])
         with self.client.session_transaction() as state:
             self.assertEqual(state["user_id"], "user-1")
-            self.assertEqual(state["access_token"], "access-secret")
-            self.assertEqual(state["refresh_token"], "refresh-secret")
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
+            self.assertNotIn("supabase.auth.token", state)
+        response = self.client.get("/_test-auth-storage")
+        self.assertIn(stored_session, response.get_data(as_text=True))
         self.assertEqual(self.client.get("/mypage").status_code, 200)
         old_client = self.app.test_client()
         old_client.set_cookie("session", previous_cookie)
         self.assertIn("error=login_required", old_client.get("/mypage").location)
         options = self.supabase_factory.call_args.kwargs["options"]
-        self.assertEqual(options.flow_type, "implicit")
+        self.assertEqual(options.flow_type, "pkce")
         self.assertFalse(options.auto_refresh_token)
-        self.assertFalse(options.persist_session)
+        self.assertTrue(options.persist_session)
+        self.assertTrue(hasattr(options.storage, "get_item"))
+        self.assertTrue(hasattr(options.storage, "set_item"))
+        self.assertTrue(hasattr(options.storage, "remove_item"))
 
     def test_navigation_reflects_login_across_pages(self):
         response = self.client.get("/auth/login")
@@ -83,7 +119,6 @@ class AuthRouteTests(unittest.TestCase):
         previous_cookie = self.client.get_cookie("session").value
         response = self.post("/auth/logout", {})
         self.assertEqual(response.location, "/")
-        self.supabase.auth.set_session.assert_called_once_with("access-secret", "refresh-secret")
         self.supabase.auth.sign_out.assert_called_once_with({"scope": "local"})
         self.assertIn("error=login_required", self.client.get("/mypage").location)
         old_client = self.app.test_client()
@@ -100,12 +135,28 @@ class AuthRouteTests(unittest.TestCase):
 
     def test_logout_clears_local_session_when_supabase_fails(self):
         self.supabase.auth.sign_in_with_password.return_value = self.result
-        self.supabase.auth.set_session.side_effect = AuthApiError("failure", 500, None)
+        self.supabase.auth.sign_out.side_effect = AuthApiError("failure", 500, None)
         self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
         response = self.post("/auth/logout", {})
         self.assertIn("error=logout_partial", response.location)
         self.assertIn("error=login_required", self.client.get("/mypage").location)
         self.assertIn("인증 서버 로그아웃은 완료되지 않았습니다".encode(), self.client.get(response.location).data)
+
+    def test_auth_storage_keeps_verifier_in_session_and_tokens_in_server_cache(self):
+        stored = self.client.get("/_test-auth-storage?action=write")
+        self.assertEqual(
+            stored.get_data(as_text=True),
+            'pkce-verifier|False|{"access_token":"access-secret","refresh_token":"refresh-secret"}',
+        )
+        resumed = self.client.get("/_test-auth-storage")
+        self.assertEqual(resumed.get_data(as_text=True), stored.get_data(as_text=True))
+        removed = self.client.get("/_test-auth-storage?action=remove")
+        self.assertEqual(
+            removed.get_data(as_text=True),
+            '{"access_token":"access-secret","refresh_token":"refresh-secret"}'.join(
+                ("|False|", "")
+            ),
+        )
 
     def test_unconfirmed_login_redirects_with_expected_error(self):
         self.supabase.auth.sign_in_with_password.side_effect = AuthApiError(
@@ -122,9 +173,63 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(urlparse(response.location).path, "/auth/signup-complete")
         self.supabase.auth.sign_up.assert_called_once_with({
             "email": "user@example.com", "password": "pw",
-            "options": {"email_redirect_to": "https://shop.example.com/auth/confirm"},
+            "options": {"email_redirect_to": "http://localhost/auth/confirm"},
         })
         self.assertIn("인증 메일을 보냈습니다".encode(), self.client.get(response.location).data)
+
+    def test_signup_rejects_redirect_hostname_mismatch(self):
+        with patch.dict(os.environ, {"SITE_URL": "https://different.example"}):
+            response = self.post("/auth/signup", {
+                "email": "user@example.com",
+                "password": "pw",
+                "password_confirm": "pw",
+            })
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("같은 호스트".encode(), response.data)
+        self.supabase.auth.sign_up.assert_not_called()
+
+    def test_signup_pkce_verifier_survives_until_code_exchange(self):
+        def signup_with_verifier(_):
+            options = self.supabase_factory.call_args.kwargs["options"]
+            options.storage.set_item(
+                "supabase.auth.token-code-verifier", "signup-verifier"
+            )
+
+        self.supabase.auth.sign_up.side_effect = signup_with_verifier
+        self.supabase.auth.exchange_code_for_session.return_value = self.result
+        signup = self.post("/auth/signup", {
+            "email": "user@example.com", "password": "pw", "password_confirm": "pw",
+        })
+        self.assertEqual(urlparse(signup.location).path, "/auth/signup-complete")
+        with self.client.session_transaction() as state:
+            self.assertEqual(
+                state["supabase.auth.token-code-verifier"], "signup-verifier"
+            )
+
+        response = self.client.get("/auth/confirm?code=fake-code")
+
+        self.assertEqual(response.location, "/mypage")
+        self.supabase.auth.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "fake-code"}
+        )
+        with self.client.session_transaction() as state:
+            self.assertEqual(state["user_id"], "user-1")
+            self.assertNotIn("supabase.auth.token-code-verifier", state)
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
+
+    def test_pkce_confirmation_requires_verifier_and_rejects_mixed_link(self):
+        response = self.client.get("/auth/confirm?code=fake-code")
+        self.assertIn("error=invalid_link", response.location)
+
+        with self.client.session_transaction() as state:
+            state["supabase.auth.token-code-verifier"] = "signup-verifier"
+        response = self.client.get(
+            "/auth/confirm?code=fake-code&token_hash=hash&type=email"
+        )
+        self.assertIn("error=invalid_link", response.location)
+        self.supabase.auth.exchange_code_for_session.assert_not_called()
 
     def test_signup_failure_logs_auth_code_without_error_message(self):
         self.supabase.auth.sign_up.side_effect = AuthApiError(
@@ -207,12 +312,31 @@ class AuthRouteTests(unittest.TestCase):
         response = self.post("/auth/forgot-password", {"email": "user@example.com"})
         self.assertIn("success=reset_sent", response.location)
         self.supabase.auth.reset_password_for_email.assert_called_once_with(
-            "user@example.com", {"redirect_to": "https://shop.example.com/auth/confirm"}
+            "user@example.com", {"redirect_to": "http://localhost/auth/reset-password"}
         )
+
+    def test_password_recovery_pkce_verifier_is_consumed_before_reset_form(self):
+        with self.client.session_transaction() as state:
+            state["supabase.auth.token-code-verifier"] = (
+                "recovery-verifier/PASSWORD_RECOVERY"
+            )
+        self.supabase.auth.exchange_code_for_session.return_value = self.result
+
+        response = self.client.get("/auth/reset-password?code=fake-recovery-code")
+
+        self.assertEqual(response.location, "/auth/reset-password")
+        self.supabase.auth.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "fake-recovery-code"}
+        )
+        with self.client.session_transaction() as state:
+            self.assertTrue(state["password_recovery"])
+            self.assertNotIn("supabase.auth.token-code-verifier", state)
+            self.assertNotIn("user_id", state)
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
 
     def test_recovery_is_not_login_and_password_update_clears_session(self):
         self.supabase.auth.verify_otp.return_value = self.result
-        self.supabase.auth.set_session.return_value = self.result
         response = self.client.get("/auth/confirm?token_hash=hash&type=recovery")
         self.assertEqual(urlparse(response.location).path, "/auth/reset-password")
         self.assertIn("error=login_required", self.client.get("/mypage").location)
@@ -220,18 +344,14 @@ class AuthRouteTests(unittest.TestCase):
             "password": "new-password", "password_confirm": "new-password",
         })
         self.assertIn("success=password_changed", response.location)
-        self.supabase.auth.set_session.assert_called_once_with("access-secret", "refresh-secret")
         self.supabase.auth.update_user.assert_called_once_with({"password": "new-password"})
         with self.client.session_transaction() as state:
             self.assertNotIn("access_token", state)
             self.assertNotIn("password_recovery", state)
         self.assertIn("error=reset_required", self.client.get("/auth/reset-password").location)
 
-    def test_failed_password_update_keeps_refreshed_tokens_for_retry(self):
+    def test_failed_password_update_keeps_recovery_session_for_retry(self):
         self.supabase.auth.verify_otp.return_value = self.result
-        self.supabase.auth.set_session.return_value = SimpleNamespace(
-            session=SimpleNamespace(access_token="new-access", refresh_token="new-refresh")
-        )
         self.supabase.auth.update_user.side_effect = AuthApiError("failure", 400, None)
         self.client.get("/auth/confirm?token_hash=hash&type=recovery")
         response = self.post("/auth/reset-password", {
@@ -239,8 +359,9 @@ class AuthRouteTests(unittest.TestCase):
         })
         self.assertIn("error=auth_error", response.location)
         with self.client.session_transaction() as state:
-            self.assertEqual(state["refresh_token"], "new-refresh")
             self.assertTrue(state["password_recovery"])
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
 
     def test_expired_confirmation_link_is_rejected(self):
         self.supabase.auth.verify_otp.side_effect = AuthApiError("expired", 403, None)

@@ -18,23 +18,26 @@
 
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, 충분히 긴 임의의 `SECRET_KEY`
   또는 `FLASK_SECRET_KEY`, `SITE_URL`을 환경 변수로 설정합니다. 두 비밀키
-  이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`의 기본값은
-  `http://localhost:5000`입니다. 운영 환경에서는 HTTPS 주소를 사용하세요.
+  이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`을 설정하지
+  않으면 현재 요청 origin을 사용합니다. 운영 환경에서는 HTTPS 주소를 설정하세요.
 - `SESSION_FILE_DIR`을 소스 저장소 외부의 **기존 절대 경로**로 설정합니다.
   미리 디렉터리를 만들고 앱 계정만 읽고 쓸 수 있도록 권한을 제한하세요
   (Linux: `chmod 700`, Windows: 해당 계정만 허용하는 ACL). Azure App
   Service에서는 임시 디렉터리 대신 영구 저장소 경로를 사용합니다. 이 파일
   세션은 인스턴스 간 공유되지 않으므로 여러 인스턴스로 확장하기 전에
   공유 세션 저장소 설계를 확인해야 합니다. 설정이 없으면 인증은 비활성화됩니다.
-- Supabase Auth에서 이메일 확인을 활성화하고 URL Configuration의 허용
-  Redirect URL에 `<SITE_URL>/auth/confirm`을 추가합니다.
-- Confirm signup 이메일에는 기본 `{{ .ConfirmationURL }}`을 사용합니다.
-  인증 후 브라우저가 액세스 토큰을 일시적으로 서버에 전달해 인증을 확인합니다.
-  토큰으로 자동 로그인하지 않으며, 사용자가 직접 로그인해야 합니다.
-  브라우저의 자바스크립트가 필요합니다.
+- `SITE_URL`은 사용자가 실제로 접속하는 주소와 같은 hostname을 사용합니다.
+  예를 들어 `127.0.0.1`로 접속하면 `SITE_URL`도 `127.0.0.1`로 설정하고,
+  `localhost`로 접속하면 `localhost`로 설정합니다. Supabase Auth의 URL
+  Configuration 허용 Redirect URL에 `<SITE_URL>/auth/confirm`과
+  `<SITE_URL>/auth/reset-password`를 모두 추가합니다.
+- 가입 확인 및 비밀번호 재설정 메일 템플릿은 기본 `{{ .ConfirmationURL }}`을
+  그대로 사용합니다. PKCE 인증 코드는 해당 이메일 요청을 시작한 같은 브라우저의
+  서버 세션에 보관된 verifier와 교환합니다. verifier가 없는 다른 브라우저에서는
+  인증되지 않습니다. 인증 토큰은 Flask session 딕셔너리에 넣지 않고, 서버 측
+  세션 저장소에 연결된 별도 캐시 키로 보관합니다.
+- 이메일 링크로 확인을 마치면 가입자는 로그인 화면으로 이동하고 직접 로그인합니다.
+  인증 페이지에서 URL fragment가 전달되는 기존 링크는 브라우저가 fragment를
+  서버에 POST한 뒤 주소에서 제거합니다.
 - 로그아웃하면 현재 브라우저의 서버 세션을 삭제하고 Supabase의 현재 세션을
   종료합니다. Supabase 연결 실패 시 로컬 로그아웃과 함께 오류를 표시합니다.
-- Reset password 이메일 링크는
-  `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=recovery`로 설정합니다.
-  인증 링크의 토큰은 일회용이므로 프록시·접근 로그에 쿼리 문자열이
-  기록되지 않도록 설정하세요.
