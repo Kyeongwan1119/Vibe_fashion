@@ -22,12 +22,13 @@
   두 비밀키
   이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`을 설정하지
   않으면 현재 요청 origin을 사용합니다. 운영 환경에서는 HTTPS 주소를 설정하세요.
-- Flask-Session 파일 세션은 프로세스 작업 디렉터리 아래의 기본 `flask_session`
-  위치를 사용하며 별도의 경로 환경 변수는 필요하지 않습니다. 이 위치가
-  배포 환경에서 쓰기 가능하고 지속되는지 확인하세요. Azure App Service의
-  파일 저장소는 여러 인스턴스 사이에서 공유되지 않을 수 있으므로 확장 전에
-  공유 세션 저장소를 구성해야 합니다. 필수 Supabase 키나 secret key가 없으면
-  인증이 비활성화되고 로그에 누락된 설정 이름이 표시됩니다.
+- Flask-Session 파일 세션은 로컬에서는 기본 `flask_session` 위치를 사용합니다.
+  Azure App Service에서는 별도 설정 없이 지속형 `HOME/data/vibe-fashion/sessions`
+  위치를 사용하며, 시작 시 저장소 읽기·쓰기를 확인합니다. Azure의 `HOME` 저장소가
+  쓰기 가능하고 지속되는지 확인하세요. 파일 세션은 인스턴스 간 공유 방식에
+  의존하므로 여러 인스턴스로 확장하기 전에 공유 세션 저장소를 구성해야 합니다.
+  필수 Supabase 키, secret key 또는 Azure `HOME`이 없으면 인증이 비활성화되고
+  로그에 누락된 설정 이름이 표시됩니다.
 - 세션 쿠키는 Azure App Service에서 HTTPS 전용(`Secure`)으로 설정되고 로컬
   개발에서는 HTTP 테스트가 가능하도록 해제됩니다. 이 설정은 `SITE_URL`이 아닌
   Azure App Service 환경 표시 변수를 사용합니다.

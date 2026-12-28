@@ -1,5 +1,6 @@
 flask
 Flask-Session
+cachelib
 python-dotenv
 supabase
 gunicorn

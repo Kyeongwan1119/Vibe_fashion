@@ -482,10 +482,24 @@ class AuthRouteTests(unittest.TestCase):
         ):
             app = create_app()
 
+        expected_dir = os.path.join(
+            self.directory.name, "data", "vibe-fashion", "sessions"
+        )
         self.assertTrue(app.config["AUTH_ENABLED"])
         self.assertNotIn("SESSION_FILE_DIR", app.config)
-        self.assertEqual(app.session_interface.cache._path, self.directory.name)
-        self.assertEqual(app.test_client().get("/auth/login").status_code, 200)
+        self.assertEqual(app.session_interface.cache._path, expected_dir)
+        self.assertEqual(app.config["SESSION_TYPE"], "cachelib")
+        client = app.test_client()
+        with client.session_transaction(
+            base_url="https://vibe-fashion-test.azurewebsites.net"
+        ) as state:
+            state["user_id"] = "user-1"
+        self.assertEqual(
+            client.get(
+                "/mypage", base_url="https://vibe-fashion-test.azurewebsites.net"
+            ).status_code,
+            200,
+        )
         self.assertTrue(app.config["SESSION_COOKIE_SECURE"])
 
     def test_local_session_cookie_does_not_require_site_url(self):
