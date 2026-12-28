@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 venv/
 env/
+flask_session/
 
 # 환경 변수 및 로컬 설정
 .env
