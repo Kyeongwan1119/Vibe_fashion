@@ -3,6 +3,15 @@
 2026.12.23 첫 커밋을 했습니다
 많이 봐주세요 제발~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~`
 
+## 로컬에서 실행하기
+
+- Windows: 프로젝트 폴더에서 터미널을 열고 `python app.py`를 실행합니다.
+- macOS/Linux: 터미널에서 `./run.sh`를 실행합니다.
+- Python과 `requirements.txt`의 패키지가 설치되어 있어야 합니다. 패키지가 없다면
+  `python -m pip install -r requirements.txt`로 설치하세요.
+- 서버가 실행되면 브라우저에서 <http://127.0.0.1:5000>을 엽니다.
+- 종료하려면 실행 창에서 `Ctrl+C`를 누릅니다.
+
 ## 이메일 인증 설정
 
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, 충분히 긴 임의의 `SECRET_KEY`,
