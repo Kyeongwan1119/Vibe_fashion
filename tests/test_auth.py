@@ -260,6 +260,30 @@ class AuthRouteTests(unittest.TestCase):
             app = create_app()
         self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
 
+    def test_flask_secret_key_enables_auth_with_server_session_directory(self):
+        with patch.dict(os.environ, {
+            "FLASK_SECRET_KEY": "test-flask-secret-key",
+            "SESSION_FILE_DIR": self.directory.name,
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 200)
+
+    def test_flask_secret_key_without_session_directory_keeps_auth_disabled(self):
+        with patch.dict(os.environ, {
+            "FLASK_SECRET_KEY": "test-flask-secret-key",
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+        self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
+
+    def test_secret_key_takes_precedence_over_flask_secret_key(self):
+        with patch.dict(os.environ, {
+            "SECRET_KEY": "primary-secret",
+            "FLASK_SECRET_KEY": "alternate-secret",
+            "SESSION_FILE_DIR": self.directory.name,
+        }, clear=True), patch("app_factory.load_dotenv"):
+            app = create_app()
+        self.assertEqual(app.config["SECRET_KEY"], "primary-secret")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,8 +16,9 @@
 
 ## 이메일 인증 설정
 
-- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, 충분히 긴 임의의 `SECRET_KEY`,
-  `SITE_URL`을 환경 변수로 설정합니다. `SITE_URL`의 기본값은
+- `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, 충분히 긴 임의의 `SECRET_KEY`
+  또는 `FLASK_SECRET_KEY`, `SITE_URL`을 환경 변수로 설정합니다. 두 비밀키
+  이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`의 기본값은
   `http://localhost:5000`입니다. 운영 환경에서는 HTTPS 주소를 사용하세요.
 - `SESSION_FILE_DIR`을 소스 저장소 외부의 **기존 절대 경로**로 설정합니다.
   미리 디렉터리를 만들고 앱 계정만 읽고 쓸 수 있도록 권한을 제한하세요

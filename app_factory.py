@@ -13,10 +13,10 @@ def create_app():
     load_dotenv()
 
     app = Flask(__name__)
-    app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "local-development-key")
+    secret_key = os.getenv("SECRET_KEY") or os.getenv("FLASK_SECRET_KEY")
+    app.config["SECRET_KEY"] = secret_key or "local-development-key"
 
     session_dir = os.getenv("SESSION_FILE_DIR")
-    secret_key = os.getenv("SECRET_KEY")
     if session_dir and secret_key and secret_key != "local-development-key":
         path = Path(session_dir)
         if not path.is_absolute() or not path.is_dir():
@@ -39,7 +39,10 @@ def create_app():
         app.config["AUTH_ENABLED"] = True
     else:
         app.config["AUTH_ENABLED"] = False
-        app.logger.warning("인증을 사용하려면 SECRET_KEY와 SESSION_FILE_DIR을 설정하세요.")
+        app.logger.warning(
+            "인증을 사용하려면 SECRET_KEY 또는 FLASK_SECRET_KEY와 "
+            "SESSION_FILE_DIR을 설정하세요."
+        )
 
     # 페이지 주소를 관리하는 블루프린트를 앱에 등록합니다.
     from routes import main
