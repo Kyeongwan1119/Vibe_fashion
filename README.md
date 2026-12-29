@@ -42,11 +42,18 @@
   애플리케이션의 redirect URI도 등록해야 합니다. 로그인 화면의 Microsoft 버튼은
   Azure provider로 이동하며, MS와 Kakao OAuth는 `/auth/callback`을 공용으로
   사용합니다.
+- 카카오 소셜 로그인을 사용하려면 Supabase Auth에서 Kakao provider를 활성화하고
+  카카오 앱의 인증 정보를 설정하세요. Supabase가 안내하는 redirect URI를 카카오
+  앱에 등록하고, 공용 콜백에서 사용할 이메일 제공에 동의할 수 있도록 설정하세요.
 - 가입 확인 및 비밀번호 재설정 메일 템플릿은 기본 `{{ .ConfirmationURL }}`을
   그대로 사용합니다. PKCE 인증 코드는 해당 이메일 요청을 시작한 같은 브라우저의
   서버 세션에 보관된 verifier와 교환합니다. verifier가 없는 다른 브라우저에서는
   인증되지 않습니다. 인증 토큰은 Flask session 딕셔너리에 넣지 않고, 서버 측
   세션 저장소에 연결된 별도 캐시 키로 보관합니다.
+- 이메일 발송 제한으로 회원가입이 실패하면 제한이 해제된 후 다시 시도하세요.
+  Supabase 기본 이메일 서비스는 발송량이 제한되므로 운영 시에는 커스텀 SMTP를
+  설정하고 [이메일 발송 제한](https://supabase.com/docs/guides/auth/rate-limits)을
+  확인하세요.
 - 이메일 링크로 확인을 마치면 가입자는 로그인 화면으로 이동하고 직접 로그인합니다.
   인증 페이지에서 URL fragment가 전달되는 기존 링크는 브라우저가 fragment를
   서버에 POST한 뒤 주소에서 제거합니다.

@@ -23,7 +23,9 @@ MESSAGES = {
     "invalid_input": "입력한 정보를 확인해 주세요.",
     "password_mismatch": "비밀번호가 일치하지 않습니다.",
     "auth_error": "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "email_rate_limited": "이메일 발송 요청이 많아 일시적으로 제한되었습니다. 잠시 후 다시 시도해 주세요.",
     "oauth_failed": "Microsoft 로그인을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "kakao_oauth_failed": "카카오 로그인을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "callback_failed": "소셜 로그인 인증에 실패했습니다. 다시 로그인해 주세요.",
     "login_required": "로그인이 필요합니다.",
     "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
@@ -270,6 +272,25 @@ def microsoft_login():
     return redirect(response.url)
 
 
+@auth.get("/kakao")
+def kakao_login():
+    try:
+        response = get_client().auth.sign_in_with_oauth({
+            "provider": "kakao",
+            "options": {
+                "redirect_to": site_url() + "/auth/callback",
+            },
+        })
+        if not response.url:
+            raise ValueError("Supabase OAuth 응답에 URL이 없습니다.")
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning(
+            "카카오 OAuth 시작 실패 (%s).", type(error).__name__
+        )
+        return redirect(url_for("auth.login", error="kakao_oauth_failed"))
+    return redirect(response.url)
+
+
 @auth.get("/callback")
 def callback():
     code = request.args.get("code", "")
@@ -325,7 +346,10 @@ def signup():
                 "options": {"email_redirect_to": redirect_to},
             })
         except (AuthError, httpx.HTTPError, ValueError) as error:
-            return redirect(url_for("auth.signup", error=auth_error(error)))
+            error_code = auth_error(error)
+            if isinstance(error, AuthApiError) and error.code == "over_email_send_rate_limit":
+                error_code = "email_rate_limited"
+            return redirect(url_for("auth.signup", error=error_code))
         return redirect(url_for("auth.signup_complete"))
     return render_form("auth/signup.html")
 

@@ -1,8 +1,10 @@
 {% extends "auth/form_base.html" %}
 {% block form_title %}로그인{% endblock %}
+{% block extra_head %}<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">{% endblock %}
 {% block fields %}
 <div class="mb-3"><label class="form-label" for="email">이메일</label><input class="form-control" id="email" name="email" type="email" autocomplete="email" required></div>
 <div class="mb-3"><label class="form-label" for="password">비밀번호</label><input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required></div>
 <a class="btn btn-outline-dark w-100 mb-3" href="{{ url_for('auth.microsoft_login') }}">Microsoft로 로그인</a>
+<a class="btn w-100 mb-3" style="--bs-btn-color: #000; --bs-btn-bg: #FEE500; --bs-btn-border-color: #FEE500; --bs-btn-hover-color: #000; --bs-btn-hover-bg: #e5ce00; --bs-btn-hover-border-color: #e5ce00" href="{{ url_for('auth.kakao_login') }}"><i class="bi bi-chat-fill me-2" aria-hidden="true"></i>카카오로 로그인</a>
 {% endblock %}
 {% block submit_label %}로그인{% endblock %}

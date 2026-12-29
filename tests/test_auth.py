@@ -191,6 +191,49 @@ class AuthRouteTests(unittest.TestCase):
         with self.client.session_transaction() as state:
             self.assertEqual(state[CODE_VERIFIER_KEY], "oauth-verifier")
 
+    def test_kakao_route_starts_oauth_and_uses_shared_callback(self):
+        oauth_url = "https://example.supabase.co/auth/v1/authorize?provider=kakao"
+
+        def start_oauth(credentials):
+            options = self.supabase_factory.call_args.kwargs["options"]
+            options.storage.set_item(CODE_VERIFIER_KEY, "oauth-verifier")
+            return SimpleNamespace(url=oauth_url)
+
+        self.supabase.auth.sign_in_with_oauth.side_effect = start_oauth
+        self.supabase.auth.exchange_code_for_session.return_value = SimpleNamespace(
+            user=SimpleNamespace(id="kakao-user", email="user@example.com"),
+            session=SimpleNamespace(
+                access_token="access-secret",
+                refresh_token="refresh-secret",
+            ),
+        )
+
+        response = self.client.get("/auth/kakao")
+
+        self.assertEqual(response.location, oauth_url)
+        self.supabase.auth.sign_in_with_oauth.assert_called_once_with({
+            "provider": "kakao",
+            "options": {"redirect_to": "http://localhost/auth/callback"},
+        })
+        callback = self.client.get("/auth/callback?code=fake-code")
+        self.assertEqual(callback.location, "/mypage")
+        with self.client.session_transaction() as state:
+            self.assertEqual(state["user_id"], "kakao-user")
+            self.assertNotIn(CODE_VERIFIER_KEY, state)
+
+    def test_kakao_route_reports_oauth_failure(self):
+        for result in (SimpleNamespace(url=None), AuthApiError("failure", 500, None)):
+            with self.subTest(result=result):
+                self.supabase.auth.sign_in_with_oauth.reset_mock()
+                if isinstance(result, Exception):
+                    self.supabase.auth.sign_in_with_oauth.side_effect = result
+                else:
+                    self.supabase.auth.sign_in_with_oauth.side_effect = None
+                    self.supabase.auth.sign_in_with_oauth.return_value = result
+                response = self.client.get("/auth/kakao")
+                self.assertEqual(response.location, "/auth/login?error=kakao_oauth_failed")
+                self.assertIn("카카오 로그인을 시작하지 못했습니다".encode(), self.client.get(response.location).data)
+
     def test_oauth_callback_exchanges_code_and_saves_user_identity(self):
         self.supabase.auth.exchange_code_for_session.return_value = SimpleNamespace(
             user=SimpleNamespace(id="microsoft-user", email="user@example.com"),
@@ -243,6 +286,15 @@ class AuthRouteTests(unittest.TestCase):
     def test_login_page_has_microsoft_oauth_link(self):
         response = self.client.get("/auth/login")
         self.assertIn(b'href="/auth/microsoft"', response.data)
+
+    def test_login_page_has_kakao_oauth_link_and_icon(self):
+        response = self.client.get("/auth/login")
+        self.assertIn(b'href="/auth/kakao"', response.data)
+        self.assertIn("카카오로 로그인".encode(), response.data)
+        self.assertIn(b"bi-chat-fill", response.data)
+        self.assertIn(b"bootstrap-icons", response.data)
+        self.assertIn(b'class="btn w-100 mb-3"', response.data)
+        self.assertIn(b"--bs-btn-color: #000; --bs-btn-bg: #FEE500", response.data)
 
     def test_signup_sends_redirect_and_shows_completion(self):
         response = self.post("/auth/signup", {
@@ -325,6 +377,23 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIn("code=email_address_invalid", captured.output[0])
         self.assertNotIn("sensitive error details", captured.output[0])
         self.assertNotIn("user@example.com", captured.output[0])
+
+    def test_signup_reports_email_send_rate_limit(self):
+        self.supabase.auth.sign_up.side_effect = AuthApiError(
+            "sensitive error details", 429, "over_email_send_rate_limit"
+        )
+        with self.assertLogs(self.app.logger, level="WARNING") as captured:
+            response = self.post("/auth/signup", {
+                "email": "user@example.com",
+                "password": "pw",
+                "password_confirm": "pw",
+            })
+
+        self.assertEqual(response.location, "/auth/signup?error=email_rate_limited")
+        self.assertIn("이메일 발송 요청이 많아".encode(), self.client.get(response.location).data)
+        self.assertIn("code=over_email_send_rate_limit", captured.output[0])
+        self.assertNotIn("sensitive error details", captured.output[0])
+        self.supabase.auth.sign_up.assert_called_once()
 
     def test_password_mismatch_does_not_send_signup(self):
         response = self.post("/auth/signup", {
