@@ -165,6 +165,9 @@ def product_detail(product_id):
             regular_price if sale_price is None else int(sale_price)
         )
         product["has_sale"] = sale_price is not None
+        product["effective_price"] = int(
+            regular_price if sale_price is None else sale_price
+        )
     except APIError as error:
         current_app.logger.error(
             "Supabase 상품 상세 조회 API 오류 (코드: %s).",
@@ -195,9 +198,9 @@ def product_detail(product_id):
     )
 
 
-@main.get("/products/<product_id>/options")
+@main.get("/api/products/<product_id>/sizes")
 def product_options(product_id):
-    """선택한 색상의 사이즈별 옵션 ID와 재고를 반환합니다."""
+    """선택한 색상의 사이즈별 옵션 ID, 재고와 추가 금액을 반환합니다."""
     color = request.args.get("color", "").strip()
     if not color:
         return jsonify(error="색상을 선택해 주세요."), 400
@@ -209,7 +212,7 @@ def product_options(product_id):
     try:
         response = (
             client.table("product_options")
-            .select("id,size,stock")
+            .select("id,size,stock,additional_price")
             .eq("product_id", product_id)
             .eq("color", color)
             .order("size")
@@ -234,6 +237,7 @@ def product_options(product_id):
                 "id": option["id"],
                 "size": option["size"],
                 "stock": int(option["stock"]),
+                "additional_price": int(option.get("additional_price") or 0),
             }
             for option in response.data
         ]

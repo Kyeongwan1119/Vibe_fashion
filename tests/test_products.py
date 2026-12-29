@@ -236,7 +236,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("49,000원".encode(), response.data)
         self.assertIn("0원".encode(), response.data)
         self.assertIn("https://example.com/product.jpg".encode(), response.data)
-        self.assertIn(b'data-options-url="/products/product-1/options"', response.data)
+        self.assertIn(b'data-options-url="/api/products/product-1/sizes"', response.data)
         self.assertEqual(response.data.count('<option value="블랙">'.encode()), 1)
         self.assertIn("화이트".encode(), response.data)
 
@@ -276,17 +276,20 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("상품 이미지 없음".encode(), response.data)
         self.assertNotIn(b"hero-bucket-hat.svg", response.data)
-        self.assertIn("판매가 49,000원".encode(), response.data)
+        self.assertIn(
+            '판매가 <span id="product-current-price" data-base-price="49000">49,000원</span>'.encode(),
+            response.data,
+        )
 
-    def test_product_options_returns_stock_for_each_size(self):
+    def test_product_sizes_returns_stock_and_additional_price_for_each_size(self):
         options_query = Mock()
         options_query.select.return_value = options_query
         options_query.eq.return_value = options_query
         options_query.order.return_value = options_query
         options_query.execute.return_value = SimpleNamespace(
             data=[
-                {"id": "option-s", "size": "S", "stock": 0},
-                {"id": "option-m", "size": "M", "stock": 4},
+                {"id": "option-s", "size": "S", "stock": 0, "additional_price": 0},
+                {"id": "option-m", "size": "M", "stock": 4, "additional_price": 2500},
             ]
         )
         client = Mock()
@@ -303,14 +306,35 @@ class ProductRouteTests(unittest.TestCase):
             ),
             patch("routes.main.create_client", return_value=client),
         ):
-            response = self.client.get("/products/product-1/options?color=블랙")
+            response = self.client.get("/api/products/product-1/sizes?color=블랙")
 
         self.assertEqual(response.status_code, 200)
+        options_query.select.assert_called_once_with(
+            "id,size,stock,additional_price"
+        )
+        self.assertEqual(
+            options_query.eq.call_args_list[0].args,
+            ("product_id", "product-1"),
+        )
+        self.assertEqual(
+            options_query.eq.call_args_list[1].args,
+            ("color", "블랙"),
+        )
         self.assertEqual(
             response.get_json(),
             [
-                {"id": "option-s", "size": "S", "stock": 0},
-                {"id": "option-m", "size": "M", "stock": 4},
+                {
+                    "id": "option-s",
+                    "size": "S",
+                    "stock": 0,
+                    "additional_price": 0,
+                },
+                {
+                    "id": "option-m",
+                    "size": "M",
+                    "stock": 4,
+                    "additional_price": 2500,
+                },
             ],
         )
 

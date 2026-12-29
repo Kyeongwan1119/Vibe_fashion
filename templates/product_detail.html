@@ -52,11 +52,11 @@
           정가 <del>{{ product.regular_price_display }}</del>
         </p>
         <p class="h4 fw-bold text-danger mb-0">
-          판매가 <span>{{ product.sale_price_display }}</span>
+          판매가 <span id="product-current-price" data-base-price="{{ product.effective_price }}">{{ product.sale_price_display }}</span>
         </p>
         {% else %}
         <p class="mb-0 text-body-secondary">정가 {{ product.regular_price_display }}</p>
-        <p class="h4 fw-bold mb-0">판매가 {{ product.sale_price_display }}</p>
+        <p class="h4 fw-bold mb-0">판매가 <span id="product-current-price" data-base-price="{{ product.effective_price }}">{{ product.sale_price_display }}</span></p>
         {% endif %}
       </div>
 
@@ -109,9 +109,17 @@
     const quantityInput = document.getElementById("product-quantity");
     const addToCartButton = document.getElementById("add-to-cart");
     const optionMessage = document.getElementById("option-message");
+    const currentPrice = document.getElementById("product-current-price");
+    const basePrice = Number(currentPrice.dataset.basePrice);
     const optionsUrl = colorSelect.dataset.optionsUrl;
 
+    const updatePrice = (additionalPrice = 0) => {
+      const amount = basePrice + additionalPrice;
+      currentPrice.textContent = `${new Intl.NumberFormat("ko-KR").format(amount)}원`;
+    };
+
     colorSelect.addEventListener("change", async () => {
+      updatePrice();
       sizeSelect.replaceChildren(new Option("옵션을 불러오는 중입니다", ""));
       sizeSelect.disabled = true;
       quantityInput.disabled = true;
@@ -133,11 +141,12 @@
         sizeSelect.replaceChildren(new Option("사이즈를 선택해 주세요", ""));
         options.forEach((option) => {
           const label = option.stock === 0
-            ? `${option.size} - 품절`
+            ? `${option.size} (품절)`
             : `${option.size} (재고 ${option.stock}개)`;
           const sizeChoice = new Option(label, option.id);
           sizeChoice.disabled = option.stock === 0;
           sizeChoice.dataset.stock = option.stock;
+          sizeChoice.dataset.additionalPrice = option.additional_price;
           sizeSelect.add(sizeChoice);
         });
         sizeSelect.disabled = options.length === 0;
@@ -156,8 +165,10 @@
       if (!selectedOption?.value || stock < 1) {
         quantityInput.disabled = true;
         addToCartButton.disabled = true;
+        updatePrice();
         return;
       }
+      updatePrice(Number(selectedOption.dataset.additionalPrice || 0));
       quantityInput.max = Math.min(10, stock);
       quantityInput.value = Math.min(Number(quantityInput.value), Number(quantityInput.max));
       quantityInput.disabled = false;
