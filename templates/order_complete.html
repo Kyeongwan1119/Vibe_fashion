@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block title %}주문 완료 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="mx-auto" style="max-width: 800px;">
+    <header class="card border-0 shadow-sm mb-4">
+      <div class="card-body p-4 p-md-5 text-center">
+      <p class="text-uppercase text-body-secondary small fw-semibold mb-2">Order complete</p>
+      <h1 class="h2 fw-bold mb-3">주문이 완료되었습니다.</h1>
+      <p class="mb-4">주문번호 <strong>{{ order_number }}</strong></p>
+      </div>
+    </header>
+
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="shipping-address-title">
+      <div class="card-body p-4">
+        <h2 class="h5 fw-bold mb-3" id="shipping-address-title">배송지</h2>
+        <p class="fw-semibold mb-1">{{ recipient_name }} · {{ recipient_phone }}</p>
+        <p class="mb-0">{{ shipping_address }}</p>
+      </div>
+    </section>
+
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="order-items-title">
+      <div class="card-body p-4">
+        <h2 class="h5 fw-bold mb-3" id="order-items-title">주문 상품</h2>
+        <ul class="list-group list-group-flush">
+          {% for item in items %}
+          <li class="list-group-item px-0">
+            <div class="d-flex justify-content-between align-items-start gap-3">
+              <div>
+                <p class="fw-semibold mb-1">{{ item.name }}</p>
+                <p class="small text-body-secondary mb-1">{{ item.color }} / {{ item.size }} · {{ item.quantity }}개</p>
+                <p class="small mb-0">개당 {{ item.unit_price_display }}</p>
+              </div>
+              <span class="fw-semibold text-nowrap">{{ item.subtotal_display }}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </section>
+
+    <section class="card border-0 shadow-sm mb-4" aria-labelledby="payment-amount-title">
+      <div class="card-body p-4">
+        <h2 class="h5 fw-bold mb-3" id="payment-amount-title">결제 금액</h2>
+        <div class="d-flex justify-content-between mb-2">
+          <span>배송비</span>
+          <span>{{ shipping_display }}</span>
+        </div>
+        <div class="d-flex justify-content-between border-top pt-3">
+          <span class="fw-bold">최종 결제 금액</span>
+          <span class="h5 fw-bold mb-0">{{ total_display }}</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="d-flex flex-column flex-sm-row justify-content-center gap-2">
+      <a class="btn btn-outline-dark" href="{{ url_for('mypage') }}">마이페이지로</a>
+      <a class="btn btn-dark" href="{{ url_for('main.home') }}">쇼핑 계속하기</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -608,9 +608,9 @@ def _render_checkout_page(
     snapshot,
     form_values=None,
     errors=None,
-    payment_complete=False,
     order_created=False,
     order_number=None,
+    order_id=None,
 ):
     return render_template(
         "order_checkout.html",
@@ -621,10 +621,19 @@ def _render_checkout_page(
         form_values=form_values or {},
         errors=errors or [],
         test_mode=current_app.testing,
-        payment_complete=payment_complete,
         order_created=order_created,
         order_number=order_number,
+        order_id=order_id,
     )
+
+
+def _render_order_confirmation_error(order_id, message, status, partial_failure=False):
+    return render_template(
+        "order_confirmation_error.html",
+        order_id=order_id,
+        message=message,
+        partial_failure=partial_failure,
+    ), status
 
 
 @main.get("/cart")
@@ -670,19 +679,15 @@ def cart():
     return _render_cart_page(snapshot)
 
 
-@main.route("/order/checkout", methods=["GET", "POST"])
+@main.get("/order/checkout")
 def checkout():
-    """주문 정보를 확인하고 테스트 환경에서만 더미 결제를 처리합니다."""
+    """로그인 사용자의 장바구니를 주문서에 표시합니다."""
     user_id = session.get("user_id")
     if not user_id:
         return redirect(url_for("auth.login", error="login_required"))
 
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
-    if request.method == "POST":
-        supplied_token = request.form.get("csrf_token", "")
-        if not secrets.compare_digest(session["csrf_token"], supplied_token):
-            return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
 
     try:
         snapshot = _cart_snapshot(user_id)
@@ -705,39 +710,7 @@ def checkout():
         flash("품절된 상품이 있어 주문할 수 없습니다", "danger")
         return redirect(url_for("main.cart"))
 
-    if request.method == "GET":
-        return _render_checkout_page(snapshot)
-    if not current_app.testing:
-        return _render_checkout_page(
-            snapshot,
-            errors=["더미 결제는 테스트 환경에서만 사용할 수 있습니다."],
-        ), 403
-
-    form_values = {
-        "recipient_name": request.form.get("recipient_name", "").strip(),
-        "recipient_phone": request.form.get("recipient_phone", "").strip(),
-        "shipping_address": request.form.get("shipping_address", "").strip(),
-        "memo": request.form.get("memo", "").strip(),
-    }
-    errors = []
-    if not form_values["recipient_name"]:
-        errors.append("수령인 이름을 입력해 주세요.")
-    if not re.fullmatch(r"010-[0-9]{4}-[0-9]{4}", form_values["recipient_phone"]):
-        errors.append("휴대폰 번호는 010-0000-0000 형식으로 입력해 주세요.")
-    if len(form_values["shipping_address"]) < 5:
-        errors.append("배송 주소는 5자 이상 입력해 주세요.")
-    if errors:
-        return _render_checkout_page(
-            snapshot,
-            form_values=form_values,
-            errors=errors,
-        ), 400
-
-    return _render_checkout_page(
-        snapshot,
-        form_values=form_values,
-        payment_complete=True,
-    )
+    return _render_checkout_page(snapshot)
 
 
 @main.post("/order/create")
@@ -876,7 +849,345 @@ def create_order():
         snapshot,
         order_created=True,
         order_number=order_number,
+        order_id=order_id,
     )
+
+
+@main.post("/order/confirm/<order_id>")
+def confirm_order(order_id):
+    """테스트 결제 성공 후 주문 소유권과 현재 상품 정보를 확인해 주문을 확정합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    csrf_token = session.get("csrf_token", "")
+    supplied_token = request.form.get("csrf_token", "")
+    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+        return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
+    if not current_app.testing:
+        return _render_order_confirmation_error(
+            order_id,
+            "더미 결제는 테스트 환경에서만 사용할 수 있습니다.",
+            403,
+        )
+
+    phase = "주문 확인"
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .select("id,profile_id,status,total_amount,shipping_fee")
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "pending")
+            .limit(1)
+            .execute()
+        )
+        if not order_response.data:
+            return _render_order_confirmation_error(
+                order_id, "본인 소유의 미결제 주문을 찾을 수 없습니다.", 404
+            )
+        order = order_response.data[0]
+        if (
+            order.get("profile_id") != user_id
+            or order.get("status") != "pending"
+            or Decimal(str(order.get("total_amount", 0))) != 0
+            or Decimal(str(order.get("shipping_fee", 0))) != 0
+        ):
+            return _render_order_confirmation_error(
+                order_id,
+                "주문 상태가 변경되었거나 이미 확정 처리 중인 주문입니다.",
+                409,
+            )
+
+        phase = "주문 상품 및 현재 가격·재고 검증"
+        items_response = (
+            g.supabase.table("order_items")
+            .select(
+                "id,product_id,option_id,product_name,color,size,quantity,price,"
+                "product:products(id,name,price,sale_price,is_active),"
+                "option:product_options(id,product_id,color,size,additional_price,stock)"
+            )
+            .eq("order_id", order_id)
+            .execute()
+        )
+        if not items_response.data:
+            return _render_order_confirmation_error(
+                order_id, "주문 상품 상세를 찾을 수 없습니다.", 409
+            )
+
+        subtotal = Decimal("0")
+        quantities_by_option = {}
+        stock_by_option = {}
+        for item in items_response.data:
+            product = item.get("product")
+            option = item.get("option")
+            if (
+                not isinstance(product, dict)
+                or not isinstance(option, dict)
+                or not product.get("is_active")
+                or not item.get("product_id")
+                or item.get("product_id") != product.get("id")
+                or not item.get("option_id")
+                or item.get("option_id") != option.get("id")
+                or option.get("product_id") != product.get("id")
+                or item.get("product_name") != product.get("name")
+                or item.get("color") != option.get("color")
+                or item.get("size") != option.get("size")
+            ):
+                return _render_order_confirmation_error(
+                    order_id,
+                    "주문 상품 정보가 현재 상품 또는 옵션 정보와 일치하지 않습니다.",
+                    409,
+                )
+
+            quantity = int(item["quantity"])
+            stock = int(option["stock"])
+            if quantity < 1:
+                return _render_order_confirmation_error(
+                    order_id, "주문 수량이 올바르지 않습니다.", 409
+                )
+            if stock < quantity:
+                return _render_order_confirmation_error(
+                    order_id, "재고가 부족하여 주문을 확정할 수 없습니다.", 409
+                )
+
+            base_price = (
+                product["price"]
+                if product.get("sale_price") is None
+                else product["sale_price"]
+            )
+            unit_price = Decimal(str(base_price)) + Decimal(
+                str(option.get("additional_price") or 0)
+            )
+            if unit_price != Decimal(str(item["price"])):
+                return _render_order_confirmation_error(
+                    order_id,
+                    "주문 후 상품 가격이 변경되었습니다. 새 주문을 생성해 주세요.",
+                    409,
+                )
+            subtotal += unit_price * quantity
+            quantities_by_option[item["option_id"]] = (
+                quantities_by_option.get(item["option_id"], 0) + quantity
+            )
+            stock_by_option[item["option_id"]] = stock
+
+        shipping_fee = Decimal("0") if subtotal >= 50000 else Decimal("3000")
+        total_amount = subtotal + shipping_fee
+
+        supabase_url = os.getenv("SUPABASE_URL")
+        service_key = os.getenv("SUPABASE_SECRET_KEY")
+        if not supabase_url or not service_key:
+            current_app.logger.error("주문 확정에 필요한 서버 전용 Supabase 설정이 없습니다.")
+            return _render_order_confirmation_error(
+                order_id, "주문 확정 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.", 503
+            )
+
+        service_client = create_client(supabase_url, service_key)
+
+        phase = "조건부 재고 차감"
+        for option_id, quantity in sorted(quantities_by_option.items()):
+            stock_response = (
+                service_client.table("product_options")
+                    .update({"stock": stock_by_option[option_id] - quantity})
+                .eq("id", option_id)
+                    .eq("stock", stock_by_option[option_id])
+                .gte("stock", quantity)
+                .select("id")
+                .execute()
+            )
+            if not stock_response.data or len(stock_response.data) != 1:
+                return _render_order_confirmation_error(
+                    order_id,
+                    "재고 차감에 실패했습니다. 주문은 확정되지 않았습니다.",
+                    409,
+                    partial_failure=True,
+                )
+
+        phase = "미결제 주문 금액 저장"
+        pending_order_response = (
+            service_client.table("orders")
+            .update(
+                {
+                    "total_amount": format(total_amount, "f"),
+                    "shipping_fee": format(shipping_fee, "f"),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "pending")
+            .eq("total_amount", order["total_amount"])
+            .eq("shipping_fee", order["shipping_fee"])
+            .select("id")
+            .execute()
+        )
+        if not pending_order_response.data or len(pending_order_response.data) != 1:
+            return _render_order_confirmation_error(
+                order_id,
+                "주문 금액 저장에 실패했습니다. 주문은 확정되지 않았습니다.",
+                409,
+                partial_failure=True,
+            )
+
+        phase = "주문 장바구니 항목 삭제"
+        for option_id, quantity in sorted(quantities_by_option.items()):
+            cart_response = (
+                service_client.table("carts")
+                .delete()
+                .eq("profile_id", user_id)
+                .eq("option_id", option_id)
+                .eq("quantity", quantity)
+                .select("id")
+                .execute()
+            )
+            if cart_response.data is None:
+                raise ValueError("장바구니 삭제 결과를 확인할 수 없습니다.")
+
+        phase = "결제 완료 상태 저장"
+        paid_at = datetime.now(timezone.utc).isoformat()
+        paid_order_response = (
+            service_client.table("orders")
+            .update(
+                {
+                    "status": "paid",
+                    "paid_at": paid_at,
+                    "updated_at": paid_at,
+                }
+            )
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "pending")
+            .select("id,status,paid_at")
+            .execute()
+        )
+        if (
+            not paid_order_response.data
+            or len(paid_order_response.data) != 1
+            or paid_order_response.data[0].get("status") != "paid"
+        ):
+            return _render_order_confirmation_error(
+                order_id,
+                "결제 완료 상태 저장에 실패했습니다. 주문은 확정되지 않았습니다.",
+                409,
+                partial_failure=True,
+            )
+    except APIError as error:
+        current_app.logger.error(
+            "주문 확정 중 Supabase API 오류 (단계: %s, 코드: %s).",
+            phase,
+            error.code or "unknown",
+        )
+        return _render_order_confirmation_error(
+            order_id,
+            "주문 확정 중 {} 단계에서 실패했습니다.".format(phase),
+            503,
+            partial_failure=phase in {
+                "조건부 재고 차감",
+                "미결제 주문 금액 저장",
+                "주문 장바구니 항목 삭제",
+                "결제 완료 상태 저장",
+            },
+        )
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, ArithmeticError) as error:
+        current_app.logger.error(
+            "주문 확정 처리에 실패했습니다 (단계: %s, 오류: %s).",
+            phase,
+            type(error).__name__,
+        )
+        return _render_order_confirmation_error(
+            order_id,
+            "주문 확정 중 {} 단계에서 실패했습니다.".format(phase),
+            503,
+            partial_failure=phase in {
+                "조건부 재고 차감",
+                "미결제 주문 금액 저장",
+                "주문 장바구니 항목 삭제",
+                "결제 완료 상태 저장",
+            },
+        )
+
+    return redirect(url_for("main.order_complete", order_id=order_id))
+
+
+@main.get("/order/complete/<order_id>")
+def order_complete(order_id):
+    """본인 소유의 결제 완료 주문만 완료 화면에 표시합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .select(
+                "id,order_number,recipient_name,recipient_phone,shipping_address,"
+                "total_amount,shipping_fee,paid_at"
+            )
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "paid")
+            .limit(1)
+            .execute()
+        )
+        if not order_response.data:
+            return _render_order_confirmation_error(
+                order_id, "결제 완료된 본인 주문을 찾을 수 없습니다.", 404
+            )
+        order = order_response.data[0]
+        items_response = (
+            g.supabase.table("order_items")
+            .select("product_name,color,size,quantity,price")
+            .eq("order_id", order_id)
+            .execute()
+        )
+        if not items_response.data:
+            return _render_order_confirmation_error(
+                order_id, "주문 상품 상세를 찾을 수 없습니다.", 409
+            )
+        items = []
+        for item in items_response.data:
+            quantity = int(item["quantity"])
+            unit_price = Decimal(str(item["price"]))
+            items.append(
+                {
+                    "name": item["product_name"],
+                    "color": item["color"],
+                    "size": item["size"],
+                    "quantity": quantity,
+                    "unit_price_display": "{:,}원".format(int(unit_price)),
+                    "subtotal_display": "{:,}원".format(
+                        int(unit_price * quantity)
+                    ),
+                }
+            )
+        return render_template(
+            "order_complete.html",
+            order_number=order["order_number"],
+            recipient_name=order["recipient_name"],
+            recipient_phone=order["recipient_phone"],
+            shipping_address=order["shipping_address"],
+            items=items,
+            total_display="{:,}원".format(int(Decimal(str(order["total_amount"])))),
+            shipping_display=(
+                "무료"
+                if Decimal(str(order["shipping_fee"])) == 0
+                else "{:,}원".format(int(Decimal(str(order["shipping_fee"]))))
+            ),
+        )
+    except APIError as error:
+        current_app.logger.error(
+            "주문 완료 조회 API 오류 (코드: %s).", error.code or "unknown"
+        )
+        return _render_order_confirmation_error(
+            order_id, "주문 완료 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+        )
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, ArithmeticError) as error:
+        current_app.logger.error(
+            "주문 완료 조회에 실패했습니다 (%s).", type(error).__name__
+        )
+        return _render_order_confirmation_error(
+            order_id, "주문 완료 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+        )
 
 
 @main.delete("/cart/<cart_id>")

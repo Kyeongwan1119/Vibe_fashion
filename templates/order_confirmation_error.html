@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}주문 처리 오류 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="alert alert-danger mx-auto" role="alert" style="max-width: 720px;">
+    <h1 class="h4 fw-bold">주문을 완료하지 못했습니다.</h1>
+    <p class="mb-0">{{ message }}</p>
+  </div>
+  {% if partial_failure %}
+  <div class="alert alert-warning mx-auto" role="status" style="max-width: 720px;">
+    각 DB 요청은 하나의 트랜잭션이 아니므로 먼저 성공한 변경은 자동으로 되돌려지지 않습니다.
+    중복 요청하지 말고 고객센터에 문의해 주세요.
+  </div>
+  {% endif %}
+  <div class="text-center">
+    <a class="btn btn-outline-dark" href="{{ url_for('main.cart') }}">장바구니로 이동</a>
+  </div>
+</section>
+{% endblock %}

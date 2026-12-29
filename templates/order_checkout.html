@@ -13,14 +13,20 @@
   <div class="alert alert-success" role="status">
     <h2 class="h5">주문이 생성되었습니다.</h2>
     <p class="mb-1">주문번호: <strong>{{ order_number }}</strong></p>
-    <p class="mb-3">결제는 아직 진행되지 않았습니다.</p>
-    <a class="btn btn-outline-success" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
-  </div>
-  {% elif payment_complete %}
-  <div class="alert alert-success" role="status">
-    <h2 class="h5">테스트 결제가 완료되었습니다.</h2>
-    <p class="mb-3">실제 결제 및 주문 저장은 진행되지 않았습니다.</p>
-    <a class="btn btn-outline-success" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+    {% if test_mode %}
+    <p class="mb-3">테스트 결제를 진행하면 현재 가격과 재고를 다시 확인한 뒤 주문을 확정합니다.</p>
+    <form method="post" action="{{ url_for('main.confirm_order', order_id=order_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+      <button class="btn btn-success me-2" type="submit">테스트 결제 및 주문 확정</button>
+    </form>
+    {% else %}
+    <p class="mb-3">실제 결제 기능은 아직 활성화되지 않았습니다.</p>
+    {% endif %}
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-outline-dark" href="{{ url_for('mypage') }}">마이페이지로</a>
+      <a class="btn btn-dark" href="{{ url_for('main.home') }}">쇼핑 계속하기</a>
+      <a class="btn btn-outline-success" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+    </div>
   </div>
   {% else %}
   {% for error in errors %}
@@ -28,7 +34,7 @@
   {% endfor %}
 
   <div class="alert alert-warning" role="status">
-    주문을 제출하면 미결제 주문과 상품 가격 스냅샷이 저장됩니다. 결제는 진행되지 않습니다.
+    주문을 제출하면 미결제 주문과 상품 가격 스냅샷이 저장됩니다. 실제 결제는 진행되지 않습니다.
   </div>
 
   <div class="row g-4">
