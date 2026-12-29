@@ -534,7 +534,12 @@ def cart():
     try:
         cart_response = (
             g.supabase.table("carts")
-            .select("id,product_id,option_id,quantity")
+            .select(
+                "id,quantity,"
+                "product:products(name,price,sale_price,thumbnail_url),"
+                "option:product_options!cart_option_product_fk("
+                "color,size,stock,additional_price)"
+            )
             .eq("profile_id", user_id)
             .execute()
         )
@@ -543,32 +548,19 @@ def cart():
             return render_template(
                 "cart.html",
                 items=[],
+                subtotal_display="0원",
+                shipping_display="0원",
                 total_display="0원",
+                has_out_of_stock=False,
                 unavailable=False,
             )
 
-        product_ids = sorted({item["product_id"] for item in cart_items})
-        option_ids = sorted({item["option_id"] for item in cart_items})
-        products_response = (
-            g.supabase.table("products")
-            .select("id,name,price,sale_price,thumbnail_url")
-            .in_("id", product_ids)
-            .execute()
-        )
-        options_response = (
-            g.supabase.table("product_options")
-            .select("id,color,size,additional_price")
-            .in_("id", option_ids)
-            .execute()
-        )
-        products = {item["id"]: item for item in products_response.data}
-        options = {item["id"]: item for item in options_response.data}
-
         items = []
-        total = 0
+        subtotal_total = 0
+        has_out_of_stock = False
         for cart_item in cart_items:
-            product = products.get(cart_item["product_id"])
-            option = options.get(cart_item["option_id"])
+            product = cart_item["product"]
+            option = cart_item["option"]
             if product is None or option is None:
                 raise ValueError("장바구니 상품 정보를 찾을 수 없습니다.")
             base_price = (
@@ -579,7 +571,9 @@ def cart():
             unit_price = int(base_price) + int(option.get("additional_price") or 0)
             quantity = int(cart_item["quantity"])
             subtotal = unit_price * quantity
-            total += subtotal
+            stock = int(option["stock"])
+            subtotal_total += subtotal
+            has_out_of_stock = has_out_of_stock or stock == 0
             items.append(
                 {
                     "id": cart_item["id"],
@@ -588,6 +582,9 @@ def cart():
                     "color": option["color"],
                     "size": option["size"],
                     "quantity": quantity,
+                    "stock": stock,
+                    "out_of_stock": stock == 0,
+                    "unit_price": unit_price,
                     "unit_price_display": "{:,}원".format(unit_price),
                     "subtotal": subtotal,
                     "subtotal_display": "{:,}원".format(subtotal),
@@ -619,7 +616,12 @@ def cart():
     return render_template(
         "cart.html",
         items=items,
-        total_display="{:,}원".format(total),
+        subtotal_display="{:,}원".format(subtotal_total),
+        shipping_display="무료" if subtotal_total >= 50000 else "3,000원",
+        total_display="{:,}원".format(
+            subtotal_total + (0 if subtotal_total >= 50000 else 3000)
+        ),
+        has_out_of_stock=has_out_of_stock,
         unavailable=False,
     )
 
