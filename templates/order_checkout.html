@@ -9,7 +9,14 @@
     <h1 class="h2 fw-bold mb-0">주문서</h1>
   </div>
 
-  {% if payment_complete %}
+  {% if order_created %}
+  <div class="alert alert-success" role="status">
+    <h2 class="h5">주문이 생성되었습니다.</h2>
+    <p class="mb-1">주문번호: <strong>{{ order_number }}</strong></p>
+    <p class="mb-3">결제는 아직 진행되지 않았습니다.</p>
+    <a class="btn btn-outline-success" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+  </div>
+  {% elif payment_complete %}
   <div class="alert alert-success" role="status">
     <h2 class="h5">테스트 결제가 완료되었습니다.</h2>
     <p class="mb-3">실제 결제 및 주문 저장은 진행되지 않았습니다.</p>
@@ -20,15 +27,9 @@
   <div class="alert alert-danger" role="alert">{{ error }}</div>
   {% endfor %}
 
-  {% if not test_mode %}
-  <div class="alert alert-info" role="status">
-    더미 결제는 테스트 환경에서만 사용할 수 있습니다.
-  </div>
-  {% else %}
   <div class="alert alert-warning" role="status">
-    테스트 환경입니다. 실제 결제나 주문 저장은 진행되지 않습니다.
+    주문을 제출하면 미결제 주문과 상품 가격 스냅샷이 저장됩니다. 결제는 진행되지 않습니다.
   </div>
-  {% endif %}
 
   <div class="row g-4">
     <div class="col-lg-7">
@@ -57,7 +58,7 @@
       <section class="card border-0 shadow-sm" aria-labelledby="shipping-info-title">
         <div class="card-body">
           <h2 class="h5 fw-bold mb-3" id="shipping-info-title">배송지 정보</h2>
-          <form id="checkout-form" method="post" action="{{ url_for('main.checkout') }}">
+          <form id="checkout-form" method="post" action="{{ url_for('main.create_order') }}">
             <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
             <div class="mb-3">
               <label class="form-label fw-semibold" for="recipient-name">수령인 이름</label>
@@ -108,9 +109,8 @@
             <button
               class="btn btn-dark btn-lg w-100"
               id="checkout-payment-button"
-              type="submit"
-              {% if not test_mode %}disabled{% endif %}>
-              결제하기
+              type="submit">
+              주문하기
             </button>
           </form>
         </div>

@@ -91,6 +91,28 @@ class ProductRouteTests(unittest.TestCase):
         self.supabase.table.return_value = cart_query
         return cart_query
 
+    def configure_order_queries(self, cart_data):
+        cart_query = Mock()
+        cart_query.select.return_value = cart_query
+        cart_query.eq.return_value = cart_query
+        cart_query.execute.return_value = SimpleNamespace(data=cart_data)
+
+        order_query = Mock()
+        order_query.insert.return_value = order_query
+        order_query.select.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(data=[{"id": "order-1"}])
+
+        order_items_query = Mock()
+        order_items_query.insert.return_value = order_items_query
+        order_items_query.execute.return_value = SimpleNamespace(data=[])
+
+        self.supabase.table.side_effect = {
+            "carts": cart_query,
+            "orders": order_query,
+            "order_items": order_items_query,
+        }.get
+        return cart_query, order_query, order_items_query
+
     def configure_cart_delete_query(self, owned_data, deleted_data=None):
         cart_query = Mock()
         cart_query.select.return_value = cart_query
@@ -616,9 +638,10 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn('href="/order/checkout"', html)
         cart_query.eq.assert_called_once_with("profile_id", "user-1")
         cart_query.select.assert_called_once_with(
-            "id,quantity,product:products(name,price,sale_price,thumbnail_url),"
+            "id,quantity,product_id,option_id,"
+            "product:products(id,name,price,sale_price,thumbnail_url),"
             "option:product_options!cart_option_product_fk("
-            "color,size,stock,additional_price)"
+            "id,product_id,color,size,stock,additional_price)"
         )
 
     def test_cart_page_disables_order_for_out_of_stock_items(self):
@@ -844,7 +867,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("테스트 결제가 완료되었습니다.", response.get_data(as_text=True))
         self.assertNotIn("orders", [call.args[0] for call in self.supabase.table.call_args_list])
 
-    def test_checkout_payment_is_disabled_outside_testing_mode(self):
+    def test_checkout_submits_order_outside_testing_mode(self):
         self.log_in_test_user()
         self.configure_cart_page_queries(
             [{
@@ -880,9 +903,121 @@ class ProductRouteTests(unittest.TestCase):
         )
 
         self.assertIn('id="checkout-payment-button"', checkout_page.get_data(as_text=True))
-        self.assertIn("disabled", checkout_page.get_data(as_text=True))
+        self.assertIn('action="/order/create"', checkout_page.get_data(as_text=True))
+        button_markup = checkout_page.get_data(as_text=True).split(
+            'id="checkout-payment-button"', 1
+        )[1].split(">", 1)[0]
+        self.assertNotIn("disabled", button_markup)
         self.assertEqual(response.status_code, 403)
         self.assertIn("더미 결제는 테스트 환경에서만 사용할 수 있습니다.", response.get_data(as_text=True))
+
+    def test_order_create_inserts_header_then_current_cart_snapshots(self):
+        self.log_in_test_user()
+        with self.client.session_transaction() as state:
+            state["csrf_token"] = "csrf-test"
+        cart_query, order_query, order_items_query = self.configure_order_queries(
+            [{
+                "id": "cart-1",
+                "product_id": "product-1",
+                "option_id": "option-1",
+                "quantity": 2,
+                "product": {
+                    "id": "product-1",
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": 9000,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "id": "option-1",
+                    "product_id": "product-1",
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 500,
+                },
+            }]
+        )
+
+        response = self.client.post(
+            "/order/create",
+            data={
+                "csrf_token": "csrf-test",
+                "recipient_name": "홍길동",
+                "recipient_phone": "010-1234-5678",
+                "shipping_address": "서울시 주소 123",
+                "memo": "주문 테이블에 저장하지 않을 값",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("주문이 생성되었습니다.".encode(), response.data)
+        self.assertEqual(
+            [call.args[0] for call in self.supabase.table.call_args_list],
+            ["carts", "orders", "order_items"],
+        )
+        cart_query.eq.assert_called_once_with("profile_id", "user-1")
+        order_payload = order_query.insert.call_args.args[0]
+        self.assertEqual(
+            set(order_payload),
+            {
+                "profile_id", "order_number", "shipping_address",
+                "recipient_name", "recipient_phone",
+            },
+        )
+        self.assertEqual(order_payload["profile_id"], "user-1")
+        self.assertRegex(order_payload["order_number"], r"^[0-9]{8}-[0-9A-F]{16}$")
+        self.assertEqual(
+            order_items_query.insert.call_args.args[0],
+            [{
+                "order_id": "order-1",
+                "product_id": "product-1",
+                "option_id": "option-1",
+                "product_name": "주문 상품",
+                "color": "네이비",
+                "size": "L",
+                "quantity": 2,
+                "price": "9500",
+            }],
+        )
+
+    def test_order_create_rejects_bad_address_and_overstock_before_inserting(self):
+        self.log_in_test_user()
+        with self.client.session_transaction() as state:
+            state["csrf_token"] = "csrf-test"
+        self.configure_order_queries(
+            [{
+                "id": "cart-1",
+                "product_id": "product-1",
+                "option_id": "option-1",
+                "quantity": 3,
+                "product": {
+                    "id": "product-1", "name": "상품", "price": 10000,
+                    "sale_price": None, "thumbnail_url": None,
+                },
+                "option": {
+                    "id": "option-1", "product_id": "product-1",
+                    "color": "블랙", "size": "M", "stock": 2,
+                    "additional_price": 0,
+                },
+            }]
+        )
+
+        response = self.client.post(
+            "/order/create",
+            data={
+                "csrf_token": "csrf-test",
+                "recipient_name": "홍길동",
+                "recipient_phone": "01012345678",
+                "shipping_address": "주소",
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("휴대폰 번호는 010-0000-0000 형식으로 입력해 주세요.".encode(), response.data)
+        self.assertIn("배송 주소는 5자 이상 입력해 주세요.".encode(), response.data)
+        self.assertIn("재고가 부족한 상품이 있어 주문할 수 없습니다.".encode(), response.data)
+        self.assertNotIn("orders", [call.args[0] for call in self.supabase.table.call_args_list])
 
     def test_cart_delete_only_deletes_the_current_users_item(self):
         self.log_in_test_user()

@@ -3,6 +3,8 @@
 import os
 import re
 import secrets
+from datetime import datetime, timezone
+from decimal import Decimal
 
 import httpx
 from flask import (
@@ -531,9 +533,10 @@ def _cart_snapshot(user_id):
         g.supabase.table("carts")
         .select(
             "id,quantity,"
-            "product:products(name,price,sale_price,thumbnail_url),"
+            "product_id,option_id,"
+            "product:products(id,name,price,sale_price,thumbnail_url),"
             "option:product_options!cart_option_product_fk("
-            "color,size,stock,additional_price)"
+                "id,product_id,color,size,stock,additional_price)"
         )
         .eq("profile_id", user_id)
         .execute()
@@ -551,7 +554,10 @@ def _cart_snapshot(user_id):
             if product.get("sale_price") is None
             else product["sale_price"]
         )
-        unit_price = int(base_price) + int(option.get("additional_price") or 0)
+        price_snapshot = Decimal(str(base_price)) + Decimal(
+            str(option.get("additional_price") or 0)
+        )
+        unit_price = int(price_snapshot)
         quantity = int(cart_item["quantity"])
         subtotal = unit_price * quantity
         stock = int(option["stock"])
@@ -560,6 +566,8 @@ def _cart_snapshot(user_id):
         items.append(
             {
                 "id": cart_item["id"],
+                "product_id": cart_item.get("product_id"),
+                "option_id": cart_item.get("option_id"),
                 "name": product["name"],
                 "image": product.get("thumbnail_url"),
                 "color": option["color"],
@@ -568,6 +576,7 @@ def _cart_snapshot(user_id):
                 "stock": stock,
                 "out_of_stock": stock == 0,
                 "unit_price": unit_price,
+                "price_snapshot": price_snapshot,
                 "unit_price_display": "{:,}원".format(unit_price),
                 "subtotal": subtotal,
                 "subtotal_display": "{:,}원".format(subtotal),
@@ -595,7 +604,14 @@ def _render_cart_page(snapshot, unavailable=False):
     )
 
 
-def _render_checkout_page(snapshot, form_values=None, errors=None, payment_complete=False):
+def _render_checkout_page(
+    snapshot,
+    form_values=None,
+    errors=None,
+    payment_complete=False,
+    order_created=False,
+    order_number=None,
+):
     return render_template(
         "order_checkout.html",
         items=snapshot["items"],
@@ -606,6 +622,8 @@ def _render_checkout_page(snapshot, form_values=None, errors=None, payment_compl
         errors=errors or [],
         test_mode=current_app.testing,
         payment_complete=payment_complete,
+        order_created=order_created,
+        order_number=order_number,
     )
 
 
@@ -719,6 +737,145 @@ def checkout():
         snapshot,
         form_values=form_values,
         payment_complete=True,
+    )
+
+
+@main.post("/order/create")
+def create_order():
+    """사용자의 장바구니에서 현재 상품 정보를 확인해 미결제 주문을 만듭니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    csrf_token = session.get("csrf_token", "")
+    supplied_token = request.form.get("csrf_token", "")
+    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+        return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
+
+    try:
+        snapshot = _cart_snapshot(user_id)
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 주문 생성 장바구니 조회 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return "주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "주문 생성 장바구니 조회에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return "주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+
+    if not snapshot["items"]:
+        return redirect(url_for("main.cart"))
+
+    form_values = {
+        "recipient_name": request.form.get("recipient_name", "").strip(),
+        "recipient_phone": request.form.get("recipient_phone", "").strip(),
+        "shipping_address": request.form.get("shipping_address", "").strip(),
+    }
+    errors = []
+    if not form_values["recipient_name"]:
+        errors.append("수령인 이름을 입력해 주세요.")
+    if not re.fullmatch(r"010-[0-9]{4}-[0-9]{4}", form_values["recipient_phone"]):
+        errors.append("휴대폰 번호는 010-0000-0000 형식으로 입력해 주세요.")
+    if len(form_values["shipping_address"]) < 5:
+        errors.append("배송 주소는 5자 이상 입력해 주세요.")
+
+    for item in snapshot["items"]:
+        if item["quantity"] < 1:
+            errors.append("상품 수량은 1개 이상이어야 합니다.")
+            break
+        if item["quantity"] > item["stock"]:
+            errors.append("재고가 부족한 상품이 있어 주문할 수 없습니다.")
+            break
+
+    if errors:
+        return _render_checkout_page(
+            snapshot,
+            form_values=form_values,
+            errors=errors,
+        ), 400
+
+    order_number = "{}-{}".format(
+        datetime.now(timezone.utc).strftime("%Y%m%d"),
+        secrets.token_hex(8).upper(),
+    )
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .insert(
+                {
+                    "profile_id": user_id,
+                    "order_number": order_number,
+                    "shipping_address": form_values["shipping_address"],
+                    "recipient_name": form_values["recipient_name"],
+                    "recipient_phone": form_values["recipient_phone"],
+                }
+            )
+            .select("id")
+            .execute()
+        )
+        if not order_response.data or not order_response.data[0].get("id"):
+            current_app.logger.error("주문 INSERT 응답에 주문 ID가 없습니다.")
+            return "주문을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+        order_id = order_response.data[0]["id"]
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 주문 INSERT API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return "주문을 생성하지 못했습니다. 입력 정보를 확인한 뒤 다시 시도해 주세요.", 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "주문 INSERT에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return "주문을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+
+    order_items = [
+        {
+            "order_id": order_id,
+            "product_id": item["product_id"],
+            "option_id": item["option_id"],
+            "product_name": item["name"],
+            "color": item["color"],
+            "size": item["size"],
+            "quantity": item["quantity"],
+            "price": format(item["price_snapshot"], "f"),
+        }
+        for item in snapshot["items"]
+    ]
+    try:
+        g.supabase.table("order_items").insert(order_items).execute()
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 주문 상세 INSERT API 오류 (코드: %s, 주문번호: %s).",
+            error.code or "unknown",
+            order_number,
+        )
+        return (
+            "주문은 생성되었으나 상품 정보를 저장하지 못했습니다. "
+            "중복 주문하지 말고 고객센터에 문의해 주세요.",
+            503,
+        )
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "주문 상세 INSERT에 실패했습니다 (%s, 주문번호: %s).",
+            type(error).__name__,
+            order_number,
+        )
+        return (
+            "주문은 생성되었으나 상품 정보를 저장하지 못했습니다. "
+            "중복 주문하지 말고 고객센터에 문의해 주세요.",
+            503,
+        )
+
+    return _render_checkout_page(
+        snapshot,
+        order_created=True,
+        order_number=order_number,
     )
 
 
