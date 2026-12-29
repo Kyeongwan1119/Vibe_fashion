@@ -65,7 +65,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="mb-3">
           <label for="product-color" class="form-label fw-semibold">색상</label>
-          <select class="form-select" id="product-color" name="color" required>
+          <select class="form-select" id="product-color" name="color" data-options-url="{{ options_url }}" required>
             <option value="">색상을 선택해 주세요</option>
             {% for color in colors %}
             <option value="{{ color }}">{{ color }}</option>
@@ -109,7 +109,7 @@
     const quantityInput = document.getElementById("product-quantity");
     const addToCartButton = document.getElementById("add-to-cart");
     const optionMessage = document.getElementById("option-message");
-    const optionsUrl = {{ options_url|tojson }};
+    const optionsUrl = colorSelect.dataset.optionsUrl;
 
     colorSelect.addEventListener("change", async () => {
       sizeSelect.replaceChildren(new Option("옵션을 불러오는 중입니다", ""));

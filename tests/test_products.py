@@ -236,6 +236,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("49,000원".encode(), response.data)
         self.assertIn("0원".encode(), response.data)
         self.assertIn("https://example.com/product.jpg".encode(), response.data)
+        self.assertIn(b'data-options-url="/products/product-1/options"', response.data)
         self.assertEqual(response.data.count('<option value="블랙">'.encode()), 1)
         self.assertIn("화이트".encode(), response.data)
 
