@@ -47,13 +47,27 @@
         <article class="card product-card border-0">
           <div class="product-image-wrap">
             <span class="product-index">0{{ loop.index }}</span>
-            <img class="product-image" src="{{ url_for('static', filename=product.image) }}" alt="{{ product.shade }} 버킷햇 {{ product.name }}" loading="lazy">
+            {% if product.image %}
+            <img class="product-image" src="{{ product.image }}" alt="{{ product.name }} 상품 이미지" loading="lazy">
+            {% else %}
+            <div class="product-image d-flex align-items-center justify-content-center text-body-secondary" role="img" aria-label="상품 이미지 없음">이미지 없음</div>
+            {% endif %}
           </div>
           <div class="card-body px-0">
-            <h3 class="product-name">{{ product.name }}</h3>
+            <h3 class="product-name">
+              <a href="{{ url_for('main.product_detail', product_id=product.id) }}">{{ product.name }}</a>
+            </h3>
             <div class="d-flex justify-content-between align-items-center gap-2">
-              <p class="product-shade mb-0">{{ product.shade }}</p>
-              <p class="product-price">{{ product.price }}</p>
+              <p class="product-shade mb-0">{{ product.colors|join(', ') }}</p>
+              <p class="product-price d-flex flex-column align-items-end">
+                {% if product.has_sale %}
+                <span class="text-decoration-line-through text-body-secondary fw-normal">정가 {{ product.price }}</span>
+                <span class="text-danger">할인가 {{ product.sale_price }}</span>
+                {% else %}
+                <span class="text-body-secondary fw-normal">정가 {{ product.price }}</span>
+                <span>판매가 {{ product.sale_price }}</span>
+                {% endif %}
+              </p>
             </div>
           </div>
         </article>

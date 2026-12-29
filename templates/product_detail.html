@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+
+{% block title %}{% if product %}{{ product.name }} | VIBE-FASHION{% else %}상품 상세 | VIBE-FASHION{% endif %}{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <nav aria-label="breadcrumb" class="mb-4">
+    <ol class="breadcrumb small">
+      <li class="breadcrumb-item"><a href="{{ url_for('main.home') }}">홈</a></li>
+      <li class="breadcrumb-item"><a href="{{ url_for('main.home') }}#collection">상품</a></li>
+      <li class="breadcrumb-item active" aria-current="page">상품 상세</li>
+    </ol>
+  </nav>
+
+  {% if not product %}
+  <div class="alert {{ 'alert-danger' if unavailable else 'alert-warning' }}" role="alert">
+    {{ error_message }}
+  </div>
+  {% else %}
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+    {{ message }}
+    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="닫기"></button>
+  </div>
+  {% endfor %}
+
+  <div class="row g-4 g-lg-5 align-items-start">
+    <div class="col-12 col-md-6">
+      <div class="product-detail-image-wrap rounded-3">
+        {% if product.thumbnail_url %}
+        <img
+          class="product-detail-image"
+          src="{{ product.thumbnail_url }}"
+          alt="{{ product.name }} 상품 이미지">
+        {% else %}
+        <div class="ratio ratio-1x1">
+          <div class="d-flex align-items-center justify-content-center text-body-secondary" role="img" aria-label="상품 이미지 없음">이미지 없음</div>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    <div class="col-12 col-md-6 col-lg-5">
+      <p class="eyebrow mb-2">VIBE · DAILY ITEM</p>
+      <h1 class="h2 fw-bold mb-3">{{ product.name }}</h1>
+      {% if product.description %}
+      <p class="text-body-secondary mb-4">{{ product.description }}</p>
+      {% endif %}
+
+      <div class="d-flex flex-column align-items-start gap-1 border-bottom pb-4 mb-4">
+        {% if product.has_sale %}
+        <p class="mb-0 text-body-secondary">
+          정가 <del>{{ product.regular_price_display }}</del>
+        </p>
+        <p class="h4 fw-bold text-danger mb-0">
+          판매가 <span>{{ product.sale_price_display }}</span>
+        </p>
+        {% else %}
+        <p class="mb-0 text-body-secondary">정가 {{ product.regular_price_display }}</p>
+        <p class="h4 fw-bold mb-0">판매가 {{ product.sale_price_display }}</p>
+        {% endif %}
+      </div>
+
+      {% if colors %}
+      <form method="post" action="{{ url_for('main.add_to_cart', product_id=product.id) }}" id="product-option-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="mb-3">
+          <label for="product-color" class="form-label fw-semibold">색상</label>
+          <select class="form-select" id="product-color" name="color" required>
+            <option value="">색상을 선택해 주세요</option>
+            {% for color in colors %}
+            <option value="{{ color }}">{{ color }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label for="product-size" class="form-label fw-semibold">사이즈</label>
+          <select class="form-select" id="product-size" name="option_id" required disabled>
+            <option value="">먼저 색상을 선택해 주세요</option>
+          </select>
+        </div>
+        <div class="mb-4">
+          <label for="product-quantity" class="form-label fw-semibold">수량</label>
+          <input
+            class="form-control"
+            type="number"
+            id="product-quantity"
+            name="quantity"
+            min="1"
+            max="10"
+            value="1"
+            required
+            disabled>
+        </div>
+        <p id="option-message" class="small text-danger" role="status" aria-live="polite"></p>
+        <button class="btn btn-dark btn-lg w-100" id="add-to-cart" type="submit" disabled>
+          장바구니 담기
+        </button>
+      </form>
+      {% else %}
+      <div class="alert alert-info" role="status">현재 선택할 수 있는 색상 옵션이 없습니다.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if colors %}
+  <script>
+    const colorSelect = document.getElementById("product-color");
+    const sizeSelect = document.getElementById("product-size");
+    const quantityInput = document.getElementById("product-quantity");
+    const addToCartButton = document.getElementById("add-to-cart");
+    const optionMessage = document.getElementById("option-message");
+    const optionsUrl = {{ options_url|tojson }};
+
+    colorSelect.addEventListener("change", async () => {
+      sizeSelect.replaceChildren(new Option("옵션을 불러오는 중입니다", ""));
+      sizeSelect.disabled = true;
+      quantityInput.disabled = true;
+      addToCartButton.disabled = true;
+      optionMessage.textContent = "";
+
+      if (!colorSelect.value) {
+        sizeSelect.replaceChildren(new Option("먼저 색상을 선택해 주세요", ""));
+        return;
+      }
+
+      try {
+        const query = new URLSearchParams({ color: colorSelect.value });
+        const response = await fetch(`${optionsUrl}?${query}`);
+        if (!response.ok) {
+          throw new Error("옵션 조회 실패");
+        }
+        const options = await response.json();
+        sizeSelect.replaceChildren(new Option("사이즈를 선택해 주세요", ""));
+        options.forEach((option) => {
+          const label = option.stock === 0
+            ? `${option.size} - 품절`
+            : `${option.size} (재고 ${option.stock}개)`;
+          const sizeChoice = new Option(label, option.id);
+          sizeChoice.disabled = option.stock === 0;
+          sizeChoice.dataset.stock = option.stock;
+          sizeSelect.add(sizeChoice);
+        });
+        sizeSelect.disabled = options.length === 0;
+        if (options.length === 0) {
+          optionMessage.textContent = "선택한 색상에 등록된 사이즈가 없습니다.";
+        }
+      } catch {
+        sizeSelect.replaceChildren(new Option("옵션을 불러오지 못했습니다", ""));
+        optionMessage.textContent = "옵션 정보를 불러오지 못했습니다. 다시 시도해 주세요.";
+      }
+    });
+
+    sizeSelect.addEventListener("change", () => {
+      const selectedOption = sizeSelect.selectedOptions[0];
+      const stock = Number(selectedOption?.dataset.stock || 0);
+      if (!selectedOption?.value || stock < 1) {
+        quantityInput.disabled = true;
+        addToCartButton.disabled = true;
+        return;
+      }
+      quantityInput.max = Math.min(10, stock);
+      quantityInput.value = Math.min(Number(quantityInput.value), Number(quantityInput.max));
+      quantityInput.disabled = false;
+      addToCartButton.disabled = false;
+    });
+  </script>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

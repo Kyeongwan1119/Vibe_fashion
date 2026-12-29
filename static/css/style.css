@@ -280,6 +280,18 @@ a {
   white-space: nowrap;
 }
 
+.product-detail-image-wrap {
+  background: #f0ede4;
+  overflow: hidden;
+}
+
+.product-detail-image {
+  display: block;
+  max-height: 680px;
+  object-fit: contain;
+  width: 100%;
+}
+
 .brand-note {
   background: #eeece2;
   padding: 4.5rem 0;

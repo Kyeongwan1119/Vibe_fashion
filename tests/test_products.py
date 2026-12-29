@@ -16,6 +16,7 @@ class ProductRouteTests(unittest.TestCase):
         app = Flask(__name__, template_folder="../templates")
         app.register_blueprint(main)
         app.config["TESTING"] = True
+        app.config["SECRET_KEY"] = "test-secret"
         self.client = app.test_client()
 
     @staticmethod
@@ -98,12 +99,73 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("현재 표시할 상품이 없습니다.".encode(), response.data)
 
-    def test_successful_response_renders_bucket_hats_with_original_prices(self):
+    def test_successful_response_renders_supabase_products_and_their_options(self):
         products = [
-            {"name": "기존 상품 1", "price": 49000, "thumbnail_url": "https://example.com/1.jpg"},
-            {"name": "기존 상품 2", "price": 52000, "thumbnail_url": "https://example.com/2.jpg"},
-            {"name": "기존 상품 3", "price": 55000, "thumbnail_url": "https://example.com/3.jpg"},
-            {"name": "기존 상품 4", "price": 58000, "thumbnail_url": "https://example.com/4.jpg"},
+            {
+                "id": "product-1", "name": "티셔츠", "price": 49000,
+                "sale_price": 39000, "thumbnail_url": "https://example.com/1.jpg",
+                "product_options": [{"color": "블랙"}, {"color": "블랙"}, {"color": "화이트"}],
+            },
+            {
+                "id": "product-2", "name": "데님 팬츠", "price": 52000,
+                "sale_price": None, "thumbnail_url": None, "product_options": [],
+            },
+            {
+                "id": "product-3", "name": "모자", "price": 30000,
+                "sale_price": None, "thumbnail_url": "/static/images/moss-camper.svg",
+                "product_options": [{"color": "올리브"}],
+            },
+        ]
+        supabase = self.make_supabase_client(products)
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch(
+                "routes.main.create_client",
+                return_value=supabase,
+            ),
+        ):
+            response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        supabase.table.return_value.select.assert_called_once_with(
+            "id,name,price,sale_price,thumbnail_url,product_options(color)"
+        )
+        cards = response.get_data(as_text=True).split('<article class="card product-card border-0">')[1:]
+        self.assertEqual(len(cards), 3)
+        first, second, third = cards
+        self.assertIn('href="/products/product-1"', first)
+        self.assertIn("티셔츠", first)
+        self.assertIn("https://example.com/1.jpg", first)
+        self.assertIn("49,000원", first)
+        self.assertIn("39,000원", first)
+        self.assertEqual(first.count("블랙"), 1)
+        self.assertIn("화이트", first)
+        self.assertIn('href="/products/product-2"', second)
+        self.assertIn("데님 팬츠", second)
+        self.assertIn("<span>판매가 52,000원</span>", second)
+        self.assertIn("이미지 없음", second)
+        self.assertIn('href="/products/product-3"', third)
+        self.assertIn('src="/static/images/moss-camper.svg"', third)
+        self.assertIn("올리브", third)
+        self.assertNotIn("Moss Camper", response.get_data(as_text=True))
+
+    def test_product_list_uses_zero_sale_price_instead_of_falling_back_to_price(self):
+        products = [
+            {
+                "id": "product-1", "name": "상품 1", "price": 49000,
+                "sale_price": 0, "thumbnail_url": None, "product_options": [],
+            },
+            {
+                "id": "product-2", "name": "상품 2", "price": 52000,
+                "sale_price": None, "thumbnail_url": None, "product_options": [],
+            },
         ]
         with (
             patch.dict(
@@ -122,20 +184,134 @@ class ProductRouteTests(unittest.TestCase):
             response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
-        for name, shade, price, image in (
-            ("Moss Camper", "올리브 그린", "49,000원", "moss-camper.svg"),
-            ("Cherry Fuzz", "체리 레드", "52,000원", "cherry-fuzz.svg"),
-            ("Denim Patchwork", "데님 블루", "55,000원", "denim-patchwork.svg"),
-            ("Midnight Gloss", "블랙", "58,000원", "midnight-gloss.svg"),
+        self.assertIn("49,000원".encode(), response.data)
+        self.assertIn('<span class="text-danger">할인가 0원</span>'.encode(), response.data)
+
+    def test_product_detail_renders_prices_and_distinct_colors(self):
+        product = {
+            "id": "product-1",
+            "name": "테스트 상품",
+            "description": "상품 설명",
+            "price": 49000,
+            "sale_price": 0,
+            "thumbnail_url": "https://example.com/product.jpg",
+        }
+        product_query = Mock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value = SimpleNamespace(data=[product])
+
+        options_query = Mock()
+        options_query.select.return_value = options_query
+        options_query.eq.return_value = options_query
+        options_query.execute.return_value = SimpleNamespace(
+            data=[
+                {"color": "블랙"},
+                {"color": "화이트"},
+                {"color": "블랙"},
+            ]
+        )
+        client = Mock()
+        client.table.side_effect = {
+            "products": product_query,
+            "product_options": options_query,
+        }.get
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch("routes.main.create_client", return_value=client),
         ):
-            self.assertIn(name.encode(), response.data)
-            self.assertIn(shade.encode(), response.data)
-            self.assertIn(price.encode(), response.data)
-            self.assertIn(
-                f'/static/images/{image}'.encode(),
-                response.data,
-            )
-        self.assertNotIn("https://example.com".encode(), response.data)
+            response = self.client.get("/products/product-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 상품".encode(), response.data)
+        self.assertIn("49,000원".encode(), response.data)
+        self.assertIn("0원".encode(), response.data)
+        self.assertIn("https://example.com/product.jpg".encode(), response.data)
+        self.assertEqual(response.data.count('<option value="블랙">'.encode()), 1)
+        self.assertIn("화이트".encode(), response.data)
+
+    def test_product_detail_without_image_shows_placeholder(self):
+        product = {
+            "id": "product-1", "name": "이미지 없는 상품", "description": None,
+            "price": 49000, "sale_price": None, "thumbnail_url": None,
+        }
+        product_query = Mock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value = SimpleNamespace(data=[product])
+        options_query = Mock()
+        options_query.select.return_value = options_query
+        options_query.eq.return_value = options_query
+        options_query.execute.return_value = SimpleNamespace(data=[])
+        client = Mock()
+        client.table.side_effect = {
+            "products": product_query,
+            "product_options": options_query,
+        }.get
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch("routes.main.create_client", return_value=client),
+        ):
+            response = self.client.get("/products/product-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("상품 이미지 없음".encode(), response.data)
+        self.assertNotIn(b"hero-bucket-hat.svg", response.data)
+        self.assertIn("판매가 49,000원".encode(), response.data)
+
+    def test_product_options_returns_stock_for_each_size(self):
+        options_query = Mock()
+        options_query.select.return_value = options_query
+        options_query.eq.return_value = options_query
+        options_query.order.return_value = options_query
+        options_query.execute.return_value = SimpleNamespace(
+            data=[
+                {"id": "option-s", "size": "S", "stock": 0},
+                {"id": "option-m", "size": "M", "stock": 4},
+            ]
+        )
+        client = Mock()
+        client.table.return_value = options_query
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "test-key",
+                },
+                clear=True,
+            ),
+            patch("routes.main.create_client", return_value=client),
+        ):
+            response = self.client.get("/products/product-1/options?color=블랙")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            [
+                {"id": "option-s", "size": "S", "stock": 0},
+                {"id": "option-m", "size": "M", "stock": 4},
+            ],
+        )
 
 
 if __name__ == "__main__":

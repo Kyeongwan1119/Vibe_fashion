@@ -1,21 +1,25 @@
 """쇼핑몰 메인 페이지 라우트."""
 
 import os
+import secrets
 
 import httpx
-from flask import Blueprint, current_app, render_template
+from flask import (
+    Blueprint,
+    current_app,
+    flash,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from postgrest.exceptions import APIError
 from supabase import create_client
 
 main = Blueprint("main", __name__)
-
-LOOKBOOK_PRODUCTS = (
-    ("Moss Camper", "올리브 그린", "images/moss-camper.svg"),
-    ("Cherry Fuzz", "체리 레드", "images/cherry-fuzz.svg"),
-    ("Denim Patchwork", "데님 블루", "images/denim-patchwork.svg"),
-    ("Midnight Gloss", "블랙", "images/midnight-gloss.svg"),
-)
-
 
 @main.route("/")
 def home():
@@ -44,7 +48,7 @@ def home():
             response = (
                 create_client(supabase_url, supabase_key)
                 .table("products")
-                .select("price")
+                .select("id,name,price,sale_price,thumbnail_url,product_options(color)")
                 .eq("is_active", True)
                 .eq("is_featured", True)
                 .limit(4)
@@ -52,15 +56,23 @@ def home():
             )
             products = [
                 {
-                    "name": name,
-                    "shade": shade,
+                    "name": product["name"],
+                    "colors": sorted(
+                        {option["color"] for option in product["product_options"]}
+                    ),
+                    "id": product["id"],
                     "price": "{:,}원".format(int(product["price"])),
-                    "image": image,
+                    "sale_price": "{:,}원".format(
+                        int(
+                            product["price"]
+                            if product.get("sale_price") is None
+                            else product["sale_price"]
+                        )
+                    ),
+                    "has_sale": product.get("sale_price") is not None,
+                    "image": product["thumbnail_url"],
                 }
-                for product, (name, shade, image) in zip(
-                    response.data,
-                    LOOKBOOK_PRODUCTS,
-                )
+                for product in response.data
             ]
         except APIError as error:
             current_app.logger.error(
@@ -80,3 +92,236 @@ def home():
         products=products,
         products_unavailable=products_unavailable,
     )
+
+
+def _public_supabase_client():
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    if not supabase_url or not supabase_key:
+        current_app.logger.error(
+            "상품 조회에 필요한 Supabase 환경 변수가 설정되지 않았습니다."
+        )
+        return None
+    try:
+        return create_client(supabase_url, supabase_key)
+    except (httpx.HTTPError, ValueError) as error:
+        current_app.logger.error(
+            "Supabase 상품 조회 클라이언트를 만들지 못했습니다 (%s).",
+            type(error).__name__,
+        )
+        return None
+
+
+def _product_error(status_code, message):
+    return (
+        render_template(
+            "product_detail.html",
+            product=None,
+            colors=[],
+            unavailable=status_code == 503,
+            error_message=message,
+        ),
+        status_code,
+    )
+
+
+@main.get("/products/<product_id>")
+def product_detail(product_id):
+    """상품과 색상 옵션을 조회해 상세 화면을 표시합니다."""
+    client = _public_supabase_client()
+    if client is None:
+        return _product_error(503, "상품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+
+    try:
+        product_response = (
+            client.table("products")
+            .select("id,name,description,price,sale_price,thumbnail_url")
+            .eq("id", product_id)
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
+        )
+        if not product_response.data:
+            return _product_error(404, "상품을 찾을 수 없습니다.")
+
+        product = product_response.data[0]
+        options_response = (
+            client.table("product_options")
+            .select("color")
+            .eq("product_id", product_id)
+            .execute()
+        )
+        colors = sorted(
+            {
+                option["color"]
+                for option in options_response.data
+                if option.get("color")
+            }
+        )
+        regular_price = int(product["price"])
+        sale_price = product.get("sale_price")
+        product["regular_price_display"] = "{:,}원".format(regular_price)
+        product["sale_price_display"] = "{:,}원".format(
+            regular_price if sale_price is None else int(sale_price)
+        )
+        product["has_sale"] = sale_price is not None
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 상품 상세 조회 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return _product_error(
+            503, "상품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+        )
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "Supabase 상품 상세 조회에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return _product_error(
+            503, "상품 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+        )
+
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    return render_template(
+        "product_detail.html",
+        product=product,
+        colors=colors,
+        options_url=url_for("main.product_options", product_id=product_id),
+        csrf_token=session["csrf_token"],
+        unavailable=False,
+        error_message=None,
+    )
+
+
+@main.get("/products/<product_id>/options")
+def product_options(product_id):
+    """선택한 색상의 사이즈별 옵션 ID와 재고를 반환합니다."""
+    color = request.args.get("color", "").strip()
+    if not color:
+        return jsonify(error="색상을 선택해 주세요."), 400
+
+    client = _public_supabase_client()
+    if client is None:
+        return jsonify(error="옵션 정보를 불러오지 못했습니다."), 503
+
+    try:
+        response = (
+            client.table("product_options")
+            .select("id,size,stock")
+            .eq("product_id", product_id)
+            .eq("color", color)
+            .order("size")
+            .execute()
+        )
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 상품 옵션 조회 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return jsonify(error="옵션 정보를 불러오지 못했습니다."), 503
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "Supabase 상품 옵션 조회에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return jsonify(error="옵션 정보를 불러오지 못했습니다."), 503
+
+    return jsonify(
+        [
+            {
+                "id": option["id"],
+                "size": option["size"],
+                "stock": int(option["stock"]),
+            }
+            for option in response.data
+        ]
+    )
+
+
+@main.post("/products/<product_id>/cart")
+def add_to_cart(product_id):
+    """선택한 상품 옵션과 수량을 로그인 사용자의 장바구니에 저장합니다."""
+    csrf_token = session.get("csrf_token", "")
+    supplied_token = request.form.get("csrf_token", "")
+    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+        return _product_error(400, "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.")
+
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    option_id = request.form.get("option_id", "")
+    try:
+        quantity = int(request.form.get("quantity", ""))
+    except ValueError:
+        flash("수량을 다시 선택해 주세요.", "danger")
+        return redirect(url_for("main.product_detail", product_id=product_id))
+    if not option_id or not 1 <= quantity <= 10:
+        flash("색상, 사이즈와 수량을 확인해 주세요.", "danger")
+        return redirect(url_for("main.product_detail", product_id=product_id))
+
+    try:
+        option_response = (
+            g.supabase.table("product_options")
+            .select("id,stock")
+            .eq("id", option_id)
+            .eq("product_id", product_id)
+            .limit(1)
+            .execute()
+        )
+        if not option_response.data:
+            flash("선택한 옵션을 찾을 수 없습니다.", "danger")
+            return redirect(url_for("main.product_detail", product_id=product_id))
+
+        option = option_response.data[0]
+        stock = int(option["stock"])
+        existing_response = (
+            g.supabase.table("carts")
+            .select("quantity")
+            .eq("profile_id", user_id)
+            .eq("option_id", option_id)
+            .limit(1)
+            .execute()
+        )
+        existing_quantity = (
+            int(existing_response.data[0]["quantity"])
+            if existing_response.data
+            else 0
+        )
+        total_quantity = existing_quantity + quantity
+        if stock < 1 or total_quantity > stock:
+            flash("선택한 옵션의 재고가 부족합니다.", "danger")
+            return redirect(url_for("main.product_detail", product_id=product_id))
+
+        (
+            g.supabase.table("carts")
+            .upsert(
+                {
+                    "profile_id": user_id,
+                    "product_id": product_id,
+                    "option_id": option_id,
+                    "quantity": total_quantity,
+                },
+                on_conflict="profile_id,option_id",
+            )
+            .execute()
+        )
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 장바구니 저장 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        flash("장바구니에 담지 못했습니다. 잠시 후 다시 시도해 주세요.", "danger")
+        return redirect(url_for("main.product_detail", product_id=product_id))
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "장바구니 저장에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        flash("장바구니에 담지 못했습니다. 잠시 후 다시 시도해 주세요.", "danger")
+        return redirect(url_for("main.product_detail", product_id=product_id))
+
+    flash("장바구니에 담았습니다.", "success")
+    return redirect(url_for("main.product_detail", product_id=product_id))
