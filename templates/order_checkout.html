@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+
+{% block title %}주문서 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="mb-4">
+    <p class="text-uppercase text-body-secondary small fw-semibold mb-2">Checkout</p>
+    <h1 class="h2 fw-bold mb-0">주문서</h1>
+  </div>
+
+  {% if payment_complete %}
+  <div class="alert alert-success" role="status">
+    <h2 class="h5">테스트 결제가 완료되었습니다.</h2>
+    <p class="mb-3">실제 결제 및 주문 저장은 진행되지 않았습니다.</p>
+    <a class="btn btn-outline-success" href="{{ url_for('main.cart') }}">장바구니로 돌아가기</a>
+  </div>
+  {% else %}
+  {% for error in errors %}
+  <div class="alert alert-danger" role="alert">{{ error }}</div>
+  {% endfor %}
+
+  {% if not test_mode %}
+  <div class="alert alert-info" role="status">
+    더미 결제는 테스트 환경에서만 사용할 수 있습니다.
+  </div>
+  {% else %}
+  <div class="alert alert-warning" role="status">
+    테스트 환경입니다. 실제 결제나 주문 저장은 진행되지 않습니다.
+  </div>
+  {% endif %}
+
+  <div class="row g-4">
+    <div class="col-lg-7">
+      <section class="card border-0 shadow-sm mb-4" aria-labelledby="checkout-items-title">
+        <div class="card-body">
+          <h2 class="h5 fw-bold mb-3" id="checkout-items-title">주문 상품</h2>
+          <ul class="list-group list-group-flush">
+            {% for item in items %}
+            <li class="list-group-item px-0">
+              <div class="d-flex justify-content-between gap-3">
+                <div>
+                  <p class="fw-semibold mb-1">{{ item.name }}</p>
+                  <p class="small text-body-secondary mb-0">
+                    {{ item.color }} / {{ item.size }} · {{ item.quantity }}개
+                  </p>
+                  <p class="small mb-0">개당 {{ item.unit_price_display }}</p>
+                </div>
+                <span class="fw-semibold text-nowrap">{{ item.subtotal_display }}</span>
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </section>
+
+      <section class="card border-0 shadow-sm" aria-labelledby="shipping-info-title">
+        <div class="card-body">
+          <h2 class="h5 fw-bold mb-3" id="shipping-info-title">배송지 정보</h2>
+          <form id="checkout-form" method="post" action="{{ url_for('main.checkout') }}">
+            <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="recipient-name">수령인 이름</label>
+              <input
+                class="form-control"
+                id="recipient-name"
+                name="recipient_name"
+                type="text"
+                autocomplete="name"
+                value="{{ form_values.get('recipient_name', '') }}"
+                required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="recipient-phone">휴대폰 번호</label>
+              <input
+                class="form-control"
+                id="recipient-phone"
+                name="recipient_phone"
+                type="tel"
+                inputmode="numeric"
+                autocomplete="tel"
+                pattern="010-[0-9]{4}-[0-9]{4}"
+                title="010-0000-0000 형식으로 입력해 주세요."
+                placeholder="010-0000-0000"
+                value="{{ form_values.get('recipient_phone', '') }}"
+                required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="shipping-address">배송 주소</label>
+              <textarea
+                class="form-control"
+                id="shipping-address"
+                name="shipping_address"
+                rows="3"
+                minlength="5"
+                autocomplete="street-address"
+                required>{{ form_values.get('shipping_address', '') }}</textarea>
+              <div class="form-text">주소를 5자 이상 입력해 주세요.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="delivery-memo">배송 메모 <span class="text-body-secondary fw-normal">(선택)</span></label>
+              <textarea
+                class="form-control"
+                id="delivery-memo"
+                name="memo"
+                rows="2">{{ form_values.get('memo', '') }}</textarea>
+            </div>
+            <button
+              class="btn btn-dark btn-lg w-100"
+              id="checkout-payment-button"
+              type="submit"
+              {% if not test_mode %}disabled{% endif %}>
+              결제하기
+            </button>
+          </form>
+        </div>
+      </section>
+    </div>
+
+    <div class="col-lg-5">
+      <section class="card border-0 shadow-sm" aria-labelledby="payment-summary-title">
+        <div class="card-body">
+          <h2 class="h5 fw-bold mb-3" id="payment-summary-title">결제 금액</h2>
+          <div class="d-flex justify-content-between mb-2">
+            <span>상품 금액</span>
+            <span>{{ subtotal_display }}</span>
+          </div>
+          <div class="d-flex justify-content-between mb-3">
+            <span>배송비</span>
+            <span>{{ shipping_display }}</span>
+          </div>
+          <div class="d-flex justify-content-between border-top pt-3">
+            <span class="fw-bold">최종 금액</span>
+            <span class="h5 fw-bold mb-0">{{ total_display }}</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<script>
+  const checkoutForm = document.getElementById("checkout-form");
+  if (checkoutForm) {
+    checkoutForm.addEventListener("submit", () => {
+      const paymentButton = document.getElementById("checkout-payment-button");
+      paymentButton.disabled = true;
+      paymentButton.textContent = "결제 처리 중...";
+    });
+  }
+</script>
+{% endblock %}

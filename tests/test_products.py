@@ -21,6 +21,7 @@ class ProductRouteTests(unittest.TestCase):
         app.config["TESTING"] = True
         app.config["SECRET_KEY"] = "test-secret"
         self.supabase = Mock()
+        self.app = app
 
         @app.before_request
         def attach_authenticated_supabase_client():
@@ -685,6 +686,203 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("무료 배송 상품", html)
         self.assertIn("무료", html)
         self.assertIn("50,000원", html)
+
+    def test_checkout_requires_login(self):
+        response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/auth/login?error=login_required")
+        self.supabase.table.assert_not_called()
+
+    def test_checkout_redirects_empty_cart_to_cart_page(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries([])
+
+        response = self.client.get("/order/checkout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/cart")
+
+    def test_checkout_redirects_out_of_stock_cart_and_flashes_notice(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries(
+            [{
+                "id": "cart-oos",
+                "quantity": 1,
+                "product": {
+                    "name": "품절 상품",
+                    "price": 20000,
+                    "sale_price": None,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "color": "블랙",
+                    "size": "M",
+                    "stock": 0,
+                    "additional_price": 0,
+                },
+            }]
+        )
+
+        response = self.client.get("/order/checkout")
+        cart_page = self.client.get("/cart")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/cart")
+        self.assertIn("품절된 상품이 있어 주문할 수 없습니다", cart_page.get_data(as_text=True))
+
+    def test_checkout_shows_readonly_items_and_address_validation_markup(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries(
+            [{
+                "id": "cart-1",
+                "quantity": 2,
+                "product": {
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": 9000,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 500,
+                },
+            }]
+        )
+
+        response = self.client.get("/order/checkout")
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("주문 상품", html)
+        self.assertIn("네이비 / L", html)
+        self.assertIn("010-[0-9]{4}-[0-9]{4}", html)
+        self.assertIn('minlength="5"', html)
+        self.assertIn('name="memo"', html)
+        self.assertIn("19,000원", html)
+        self.assertIn("3,000원", html)
+        self.assertIn("22,000원", html)
+        self.assertNotIn("data-change-cart-quantity", html)
+        self.assertIn("id=\"checkout-payment-button\"", html)
+
+    def test_checkout_rejects_bad_phone_and_short_address(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries(
+            [{
+                "id": "cart-1",
+                "quantity": 1,
+                "product": {
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": None,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 0,
+                },
+            }]
+        )
+        self.client.get("/order/checkout")
+        with self.client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+
+        response = self.client.post(
+            "/order/checkout",
+            data={
+                "csrf_token": csrf_token,
+                "recipient_name": "홍길동",
+                "recipient_phone": "01012345678",
+                "shipping_address": "주소",
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn("휴대폰 번호는 010-0000-0000 형식으로 입력해 주세요.", html)
+        self.assertIn("배송 주소는 5자 이상 입력해 주세요.", html)
+        self.assertNotIn("테스트 결제가 완료되었습니다.", html)
+
+    def test_checkout_dummy_payment_runs_only_in_testing_mode(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries(
+            [{
+                "id": "cart-1",
+                "quantity": 1,
+                "product": {
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": None,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 0,
+                },
+            }]
+        )
+        self.client.get("/order/checkout")
+        with self.client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+        form_data = {
+            "csrf_token": csrf_token,
+            "recipient_name": "홍길동",
+            "recipient_phone": "010-1234-5678",
+            "shipping_address": "서울시 주소 123",
+            "memo": "문 앞에 놓아 주세요",
+        }
+
+        response = self.client.post("/order/checkout", data=form_data)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 결제가 완료되었습니다.", response.get_data(as_text=True))
+        self.assertNotIn("orders", [call.args[0] for call in self.supabase.table.call_args_list])
+
+    def test_checkout_payment_is_disabled_outside_testing_mode(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries(
+            [{
+                "id": "cart-1",
+                "quantity": 1,
+                "product": {
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": None,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 0,
+                },
+            }]
+        )
+        self.app.config["TESTING"] = False
+        checkout_page = self.client.get("/order/checkout")
+        with self.client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+
+        response = self.client.post(
+            "/order/checkout",
+            data={
+                "csrf_token": csrf_token,
+                "recipient_name": "홍길동",
+                "recipient_phone": "010-1234-5678",
+                "shipping_address": "서울시 주소 123",
+            },
+        )
+
+        self.assertIn('id="checkout-payment-button"', checkout_page.get_data(as_text=True))
+        self.assertIn("disabled", checkout_page.get_data(as_text=True))
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("더미 결제는 테스트 환경에서만 사용할 수 있습니다.", response.get_data(as_text=True))
 
     def test_cart_delete_only_deletes_the_current_users_item(self):
         self.log_in_test_user()

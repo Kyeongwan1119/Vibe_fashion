@@ -1,6 +1,7 @@
 """쇼핑몰 메인 페이지 라우트."""
 
 import os
+import re
 import secrets
 
 import httpx
@@ -524,6 +525,90 @@ def update_cart_item(cart_id):
     return jsonify(success=True, subtotal=subtotal)
 
 
+def _cart_snapshot(user_id):
+    """로그인 사용자의 장바구니와 JOIN 상품 데이터를 계산합니다."""
+    cart_response = (
+        g.supabase.table("carts")
+        .select(
+            "id,quantity,"
+            "product:products(name,price,sale_price,thumbnail_url),"
+            "option:product_options!cart_option_product_fk("
+            "color,size,stock,additional_price)"
+        )
+        .eq("profile_id", user_id)
+        .execute()
+    )
+    items = []
+    subtotal_total = 0
+    has_out_of_stock = False
+    for cart_item in cart_response.data:
+        product = cart_item["product"]
+        option = cart_item["option"]
+        if product is None or option is None:
+            raise ValueError("장바구니 상품 정보를 찾을 수 없습니다.")
+        base_price = (
+            product["price"]
+            if product.get("sale_price") is None
+            else product["sale_price"]
+        )
+        unit_price = int(base_price) + int(option.get("additional_price") or 0)
+        quantity = int(cart_item["quantity"])
+        subtotal = unit_price * quantity
+        stock = int(option["stock"])
+        subtotal_total += subtotal
+        has_out_of_stock = has_out_of_stock or stock == 0
+        items.append(
+            {
+                "id": cart_item["id"],
+                "name": product["name"],
+                "image": product.get("thumbnail_url"),
+                "color": option["color"],
+                "size": option["size"],
+                "quantity": quantity,
+                "stock": stock,
+                "out_of_stock": stock == 0,
+                "unit_price": unit_price,
+                "unit_price_display": "{:,}원".format(unit_price),
+                "subtotal": subtotal,
+                "subtotal_display": "{:,}원".format(subtotal),
+            }
+        )
+    shipping_fee = 0 if subtotal_total >= 50000 else 3000
+    return {
+        "items": items,
+        "subtotal": subtotal_total,
+        "shipping_fee": shipping_fee,
+        "total": subtotal_total + shipping_fee,
+        "has_out_of_stock": has_out_of_stock,
+    }
+
+
+def _render_cart_page(snapshot, unavailable=False):
+    return render_template(
+        "cart.html",
+        items=snapshot["items"],
+        subtotal_display="{:,}원".format(snapshot["subtotal"]),
+        shipping_display="무료" if snapshot["shipping_fee"] == 0 else "3,000원",
+        total_display="{:,}원".format(snapshot["total"]),
+        has_out_of_stock=snapshot["has_out_of_stock"],
+        unavailable=unavailable,
+    )
+
+
+def _render_checkout_page(snapshot, form_values=None, errors=None, payment_complete=False):
+    return render_template(
+        "order_checkout.html",
+        items=snapshot["items"],
+        subtotal_display="{:,}원".format(snapshot["subtotal"]),
+        shipping_display="무료" if snapshot["shipping_fee"] == 0 else "3,000원",
+        total_display="{:,}원".format(snapshot["total"]),
+        form_values=form_values or {},
+        errors=errors or [],
+        test_mode=current_app.testing,
+        payment_complete=payment_complete,
+    )
+
+
 @main.get("/cart")
 def cart():
     """로그인 사용자의 장바구니를 표시합니다."""
@@ -532,73 +617,20 @@ def cart():
         return redirect(url_for("auth.login", error="login_required"))
 
     try:
-        cart_response = (
-            g.supabase.table("carts")
-            .select(
-                "id,quantity,"
-                "product:products(name,price,sale_price,thumbnail_url),"
-                "option:product_options!cart_option_product_fk("
-                "color,size,stock,additional_price)"
-            )
-            .eq("profile_id", user_id)
-            .execute()
-        )
-        cart_items = cart_response.data
-        if not cart_items:
-            return render_template(
-                "cart.html",
-                items=[],
-                subtotal_display="0원",
-                shipping_display="0원",
-                total_display="0원",
-                has_out_of_stock=False,
-                unavailable=False,
-            )
-
-        items = []
-        subtotal_total = 0
-        has_out_of_stock = False
-        for cart_item in cart_items:
-            product = cart_item["product"]
-            option = cart_item["option"]
-            if product is None or option is None:
-                raise ValueError("장바구니 상품 정보를 찾을 수 없습니다.")
-            base_price = (
-                product["price"]
-                if product.get("sale_price") is None
-                else product["sale_price"]
-            )
-            unit_price = int(base_price) + int(option.get("additional_price") or 0)
-            quantity = int(cart_item["quantity"])
-            subtotal = unit_price * quantity
-            stock = int(option["stock"])
-            subtotal_total += subtotal
-            has_out_of_stock = has_out_of_stock or stock == 0
-            items.append(
-                {
-                    "id": cart_item["id"],
-                    "name": product["name"],
-                    "image": product.get("thumbnail_url"),
-                    "color": option["color"],
-                    "size": option["size"],
-                    "quantity": quantity,
-                    "stock": stock,
-                    "out_of_stock": stock == 0,
-                    "unit_price": unit_price,
-                    "unit_price_display": "{:,}원".format(unit_price),
-                    "subtotal": subtotal,
-                    "subtotal_display": "{:,}원".format(subtotal),
-                }
-            )
+        snapshot = _cart_snapshot(user_id)
     except APIError as error:
         current_app.logger.error(
             "Supabase 장바구니 조회 API 오류 (코드: %s).",
             error.code or "unknown",
         )
-        return render_template(
-            "cart.html",
-            items=[],
-            total_display="0원",
+        return _render_cart_page(
+            {
+                "items": [],
+                "subtotal": 0,
+                "shipping_fee": 0,
+                "total": 0,
+                "has_out_of_stock": False,
+            },
             unavailable=True,
         ), 503
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
@@ -606,23 +638,87 @@ def cart():
             "장바구니 조회에 실패했습니다 (%s).",
             type(error).__name__,
         )
-        return render_template(
-            "cart.html",
-            items=[],
-            total_display="0원",
+        return _render_cart_page(
+            {
+                "items": [],
+                "subtotal": 0,
+                "shipping_fee": 0,
+                "total": 0,
+                "has_out_of_stock": False,
+            },
             unavailable=True,
         ), 503
 
-    return render_template(
-        "cart.html",
-        items=items,
-        subtotal_display="{:,}원".format(subtotal_total),
-        shipping_display="무료" if subtotal_total >= 50000 else "3,000원",
-        total_display="{:,}원".format(
-            subtotal_total + (0 if subtotal_total >= 50000 else 3000)
-        ),
-        has_out_of_stock=has_out_of_stock,
-        unavailable=False,
+    return _render_cart_page(snapshot)
+
+
+@main.route("/order/checkout", methods=["GET", "POST"])
+def checkout():
+    """주문 정보를 확인하고 테스트 환경에서만 더미 결제를 처리합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
+    if request.method == "POST":
+        supplied_token = request.form.get("csrf_token", "")
+        if not secrets.compare_digest(session["csrf_token"], supplied_token):
+            return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
+
+    try:
+        snapshot = _cart_snapshot(user_id)
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 주문서 장바구니 조회 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return "주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "주문서 장바구니 조회에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return "주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+
+    if not snapshot["items"]:
+        return redirect(url_for("main.cart"))
+    if snapshot["has_out_of_stock"]:
+        flash("품절된 상품이 있어 주문할 수 없습니다", "danger")
+        return redirect(url_for("main.cart"))
+
+    if request.method == "GET":
+        return _render_checkout_page(snapshot)
+    if not current_app.testing:
+        return _render_checkout_page(
+            snapshot,
+            errors=["더미 결제는 테스트 환경에서만 사용할 수 있습니다."],
+        ), 403
+
+    form_values = {
+        "recipient_name": request.form.get("recipient_name", "").strip(),
+        "recipient_phone": request.form.get("recipient_phone", "").strip(),
+        "shipping_address": request.form.get("shipping_address", "").strip(),
+        "memo": request.form.get("memo", "").strip(),
+    }
+    errors = []
+    if not form_values["recipient_name"]:
+        errors.append("수령인 이름을 입력해 주세요.")
+    if not re.fullmatch(r"010-[0-9]{4}-[0-9]{4}", form_values["recipient_phone"]):
+        errors.append("휴대폰 번호는 010-0000-0000 형식으로 입력해 주세요.")
+    if len(form_values["shipping_address"]) < 5:
+        errors.append("배송 주소는 5자 이상 입력해 주세요.")
+    if errors:
+        return _render_checkout_page(
+            snapshot,
+            form_values=form_values,
+            errors=errors,
+        ), 400
+
+    return _render_checkout_page(
+        snapshot,
+        form_values=form_values,
+        payment_complete=True,
     )
 
 

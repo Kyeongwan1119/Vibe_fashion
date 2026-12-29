@@ -12,6 +12,14 @@
     <a class="btn btn-outline-dark" href="{{ url_for('main.home') }}#collection">쇼핑 계속하기</a>
   </div>
 
+  {% with messages = get_flashed_messages(with_categories=true) %}
+  {% for category, message in messages %}
+  <div class="alert alert-{{ category if category in ['danger', 'info', 'success', 'warning'] else 'info' }}" role="alert">
+    {{ message }}
+  </div>
+  {% endfor %}
+  {% endwith %}
+
   {% if unavailable %}
   <div class="alert alert-danger" role="alert">
     장바구니 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
