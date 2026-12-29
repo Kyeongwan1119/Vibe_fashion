@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, session, url_for
+from postgrest.exceptions import APIError
 from supabase import ClientOptions, create_client
 from supabase_auth._sync.storage import SyncSupportedStorage
 from supabase_auth.errors import AuthApiError, AuthError
@@ -532,4 +533,17 @@ def reset_password():
 
 @login_required
 def mypage():
-    return render_template("auth/mypage.html")
+    try:
+        result = (
+            g.supabase.table("profiles")
+            .select("full_name,email,phone")
+            .eq("id", session["user_id"])
+            .execute()
+        )
+    except (APIError, httpx.HTTPError) as error:
+        current_app.logger.warning("프로필 조회 실패 (%s).", type(error).__name__)
+        abort(503, description="내 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+    profile = result.data[0] if result.data else None
+    response = current_app.make_response(render_template("auth/mypage.html", profile=profile))
+    response.headers["Cache-Control"] = "no-store"
+    return response

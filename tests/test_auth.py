@@ -74,6 +74,7 @@ class AuthRouteTests(unittest.TestCase):
         self.addCleanup(factory.stop)
         self.result = auth_result()
         self.supabase.auth.get_session.return_value = self.result.session
+        self.supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
 
     def post(self, url, data):
         self.client.get(url)
@@ -121,6 +122,44 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIn("로그아웃".encode(), home.data)
         self.assertIn("로그아웃".encode(), self.client.get("/mypage").data)
         self.assertEqual(self.client.get("/mypage").status_code, 200)
+
+    def test_mypage_displays_profile_and_three_tabs(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        query = self.supabase.table.return_value.select.return_value.eq.return_value
+        query.execute.return_value.data = [{
+            "full_name": "홍길동", "email": "user@example.com", "phone": "010-1234-5678"
+        }]
+
+        response = self.client.get("/mypage")
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.supabase.table.assert_called_with("profiles")
+        self.supabase.table.return_value.select.assert_called_with("full_name,email,phone")
+        self.supabase.table.return_value.select.return_value.eq.assert_called_with("id", "user-1")
+        for text in ("홍길동", "user@example.com", "010-1234-5678",
+                     "내 정보", "주문 내역", "환불 내역",
+                     "아직 주문 내역이 없습니다", "아직 환불 내역이 없습니다"):
+            self.assertIn(text, html)
+        self.assertEqual(html.count('data-bs-toggle="tab"'), 3)
+        self.assertIn('name="full_name" value="홍길동"', html)
+        self.assertIn('name="phone" type="tel" value="010-1234-5678"', html)
+        self.assertIn('class="btn btn-dark" disabled', html)
+        self.assertIn("정보 수정 기능은 준비 중입니다.", html)
+        self.assertNotIn("이 페이지는 실습이 진행되며 내용이 채워집니다", html)
+
+    def test_mypage_reports_missing_profile_and_query_errors(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        response = self.client.get("/mypage")
+        self.assertIn("프로필 정보를 찾을 수 없습니다.", response.get_data(as_text=True))
+        query = self.supabase.table.return_value.select.return_value.eq.return_value
+        query.execute.side_effect = httpx.ConnectError("unavailable")
+        with self.assertLogs(self.app.logger, level="WARNING"):
+            response = self.client.get("/mypage")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("내 정보를 불러오지 못했습니다", response.get_data(as_text=True))
 
     def test_logout_revokes_current_session_and_clears_server_state(self):
         self.supabase.auth.sign_in_with_password.return_value = self.result
@@ -688,6 +727,7 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
         self.app.config["TESTING"] = True
         self.requests = []
         self.fail_refresh = False
+        self.profiles = {}
 
         def supabase_request(req):
             self.requests.append(req)
@@ -703,6 +743,10 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
                 user_id = body["email"].split("@")[0]
                 return httpx.Response(200, json=self.token_response(user_id))
             if req.url.path.startswith("/rest/v1/"):
+                if req.url.path == "/rest/v1/profiles" and "id" in req.url.params:
+                    user_id = req.url.params["id"].removeprefix("eq.")
+                    profile = self.profiles.get(user_id)
+                    return httpx.Response(200, json=[profile] if profile else [])
                 return httpx.Response(200, json=[])
             if req.url.path == "/auth/v1/logout":
                 return httpx.Response(204)
@@ -765,6 +809,26 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
         for index, req in enumerate(requests):
             self.assertEqual(req.headers["apikey"], "publishable-key")
             self.assertEqual(req.headers["authorization"], f"Bearer access-{'one' if index % 2 == 0 else 'two'}")
+
+    def test_mypage_queries_each_users_profile_with_their_jwt(self):
+        self.profiles = {
+            "one": {"full_name": "첫 사용자", "email": "one@example.com", "phone": None},
+            "two": {"full_name": "둘째 사용자", "email": "two@example.com", "phone": "010-2222-2222"},
+        }
+        for user_id, other in (("one", "two"), ("two", "one")):
+            client = self.app.test_client()
+            self.login(client, user_id)
+            response = client.get("/mypage")
+            html = response.get_data(as_text=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(self.profiles[user_id]["full_name"], html)
+            self.assertNotIn(self.profiles[other]["full_name"], html)
+        requests = [req for req in self.requests if req.url.path == "/rest/v1/profiles"]
+        self.assertEqual(len(requests), 2)
+        for req, user_id in zip(requests, ("one", "two")):
+            self.assertEqual(req.headers["apikey"], "publishable-key")
+            self.assertEqual(req.headers["authorization"], f"Bearer access-{user_id}")
+            self.assertEqual(req.url.params["id"], f"eq.{user_id}")
 
     def test_expired_session_refreshes_and_persists_both_tokens(self):
         client = self.app.test_client()

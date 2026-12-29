@@ -1,5 +1,54 @@
 {% extends "base.html" %}
 {% block title %}마이페이지 | VIBE-FASHION{% endblock %}
 {% block content %}
-<div class="container py-5"><h1 class="h3">마이페이지</h1><p>로그인되었습니다.</p></div>
+<div class="container py-5">
+  <h1 class="h3 mb-4">마이페이지</h1>
+  <ul class="nav nav-tabs" id="mypage-tabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link active" id="profile-tab" data-bs-toggle="tab" data-bs-target="#profile" type="button" role="tab" aria-controls="profile" aria-selected="true">내 정보</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link" id="orders-tab" data-bs-toggle="tab" data-bs-target="#orders" type="button" role="tab" aria-controls="orders" aria-selected="false">주문 내역</button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link" id="refunds-tab" data-bs-toggle="tab" data-bs-target="#refunds" type="button" role="tab" aria-controls="refunds" aria-selected="false">환불 내역</button>
+    </li>
+  </ul>
+  <div class="tab-content pt-4">
+    <section class="tab-pane fade show active" id="profile" role="tabpanel" aria-labelledby="profile-tab" tabindex="0">
+      {% if profile %}
+      <div class="row">
+        <div class="col-md-8 col-lg-6">
+          <dl>
+            <dt>이름</dt><dd>{{ profile.full_name or '등록되지 않음' }}</dd>
+            <dt>이메일</dt><dd>{{ profile.email or '등록되지 않음' }}</dd>
+            <dt>전화번호</dt><dd>{{ profile.phone or '등록되지 않음' }}</dd>
+          </dl>
+          <h2 class="h5 mt-4">내 정보 수정</h2>
+          <form method="post">
+            <div class="mb-3">
+              <label class="form-label" for="full-name">이름</label>
+              <input class="form-control" id="full-name" name="full_name" value="{{ profile.full_name or '' }}" autocomplete="name">
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="phone">전화번호</label>
+              <input class="form-control" id="phone" name="phone" type="tel" value="{{ profile.phone or '' }}" autocomplete="tel">
+            </div>
+            <button type="submit" class="btn btn-dark" disabled>수정하기</button>
+            <p class="form-text">정보 수정 기능은 준비 중입니다.</p>
+          </form>
+        </div>
+      </div>
+      {% else %}
+      <p class="alert alert-warning" role="alert">프로필 정보를 찾을 수 없습니다.</p>
+      {% endif %}
+    </section>
+    <section class="tab-pane fade" id="orders" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
+      <p>아직 주문 내역이 없습니다</p>
+    </section>
+    <section class="tab-pane fade" id="refunds" role="tabpanel" aria-labelledby="refunds-tab" tabindex="0">
+      <p>아직 환불 내역이 없습니다</p>
+    </section>
+  </div>
+</div>
 {% endblock %}
