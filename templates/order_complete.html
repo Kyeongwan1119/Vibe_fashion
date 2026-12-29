@@ -10,6 +10,24 @@
       <p class="text-uppercase text-body-secondary small fw-semibold mb-2">Order complete</p>
       <h1 class="h2 fw-bold mb-3">주문이 완료되었습니다.</h1>
       <p class="mb-4">주문번호 <strong>{{ order_number }}</strong></p>
+      {% if order_status == "pending" %}
+      <span class="badge text-bg-secondary">결제대기</span>
+      {% elif order_status == "paid" %}
+      <span class="badge text-bg-primary">결제완료</span>
+      <p class="small text-body-secondary mt-3 mb-0">상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다</p>
+      {% elif order_status == "preparing" %}
+      <span class="badge text-bg-primary">상품준비중</span>
+      {% elif order_status == "shipped" %}
+      <span class="badge text-bg-info">배송중</span>
+      {% elif order_status == "delivered" %}
+      <span class="badge text-bg-success">배송완료</span>
+      {% elif order_status == "refund_requested" %}
+      <span class="badge text-bg-warning">환불신청됨</span>
+      {% elif order_status == "refunded" %}
+      <span class="badge text-bg-warning">환불완료</span>
+      {% elif order_status == "cancelled" %}
+      <span class="badge text-bg-secondary">주문취소</span>
+      {% endif %}
       </div>
     </header>
 

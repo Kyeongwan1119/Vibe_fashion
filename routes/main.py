@@ -611,6 +611,7 @@ def _render_checkout_page(
     order_created=False,
     order_number=None,
     order_id=None,
+    order_status=None,
 ):
     return render_template(
         "order_checkout.html",
@@ -624,6 +625,7 @@ def _render_checkout_page(
         order_created=order_created,
         order_number=order_number,
         order_id=order_id,
+        order_status=order_status,
     )
 
 
@@ -821,7 +823,24 @@ def create_order():
         for item in snapshot["items"]
     ]
     try:
-        g.supabase.table("order_items").insert(order_items).execute()
+        order_items_response = (
+            g.supabase.table("order_items")
+            .insert(order_items)
+            .select("id")
+            .execute()
+        )
+        if (
+            not order_items_response.data
+            or len(order_items_response.data) != len(order_items)
+        ):
+            current_app.logger.error(
+                "주문 상세 INSERT 응답의 상품 수가 주문 항목과 일치하지 않습니다."
+            )
+            return (
+                "주문은 생성되었으나 상품 정보를 저장하지 못했습니다. "
+                "중복 주문하지 말고 고객센터에 문의해 주세요.",
+                503,
+            )
     except APIError as error:
         current_app.logger.error(
             "Supabase 주문 상세 INSERT API 오류 (코드: %s, 주문번호: %s).",
@@ -845,11 +864,18 @@ def create_order():
             503,
         )
 
+    if current_app.testing:
+        return redirect(
+            url_for("main.confirm_order", order_id=order_id),
+            code=307,
+        )
+
     return _render_checkout_page(
         snapshot,
         order_created=True,
         order_number=order_number,
         order_id=order_id,
+        order_status="pending",
     )
 
 
@@ -1040,8 +1066,13 @@ def confirm_order(order_id):
                 .select("id")
                 .execute()
             )
-            if cart_response.data is None:
-                raise ValueError("장바구니 삭제 결과를 확인할 수 없습니다.")
+            if not cart_response.data:
+                return _render_order_confirmation_error(
+                    order_id,
+                    "주문 장바구니 항목 삭제에 실패했습니다. 주문은 확정되지 않았습니다.",
+                    409,
+                    partial_failure=True,
+                )
 
         phase = "결제 완료 상태 저장"
         paid_at = datetime.now(timezone.utc).isoformat()
@@ -1111,7 +1142,7 @@ def confirm_order(order_id):
 
 @main.get("/order/complete/<order_id>")
 def order_complete(order_id):
-    """본인 소유의 결제 완료 주문만 완료 화면에 표시합니다."""
+    """본인 소유 주문의 완료 정보를 표시합니다."""
     user_id = session.get("user_id")
     if not user_id:
         return redirect(url_for("auth.login", error="login_required"))
@@ -1121,17 +1152,16 @@ def order_complete(order_id):
             g.supabase.table("orders")
             .select(
                 "id,order_number,recipient_name,recipient_phone,shipping_address,"
-                "total_amount,shipping_fee,paid_at"
+                "total_amount,shipping_fee,paid_at,status"
             )
             .eq("id", order_id)
             .eq("profile_id", user_id)
-            .eq("status", "paid")
             .limit(1)
             .execute()
         )
         if not order_response.data:
             return _render_order_confirmation_error(
-                order_id, "결제 완료된 본인 주문을 찾을 수 없습니다.", 404
+                order_id, "본인 주문을 찾을 수 없습니다.", 404
             )
         order = order_response.data[0]
         items_response = (
@@ -1163,6 +1193,7 @@ def order_complete(order_id):
         return render_template(
             "order_complete.html",
             order_number=order["order_number"],
+            order_status=order["status"],
             recipient_name=order["recipient_name"],
             recipient_phone=order["recipient_phone"],
             shipping_address=order["shipping_address"],

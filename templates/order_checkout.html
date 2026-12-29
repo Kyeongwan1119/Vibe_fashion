@@ -1,18 +1,27 @@
 {% extends "base.html" %}
 
-{% block title %}주문서 | VIBE-FASHION{% endblock %}
+{% block title %}{% if order_created %}주문 접수 완료{% else %}주문서{% endif %} | VIBE-FASHION{% endblock %}
 
 {% block content %}
 <section class="container py-5">
   <div class="mb-4">
     <p class="text-uppercase text-body-secondary small fw-semibold mb-2">Checkout</p>
-    <h1 class="h2 fw-bold mb-0">주문서</h1>
+    <h1 class="h2 fw-bold mb-0">{% if order_created %}주문 접수 완료{% else %}주문서{% endif %}</h1>
   </div>
 
   {% if order_created %}
   <div class="alert alert-success" role="status">
-    <h2 class="h5">주문이 생성되었습니다.</h2>
+    <h2 class="h5">주문이 접수되었습니다.</h2>
     <p class="mb-1">주문번호: <strong>{{ order_number }}</strong></p>
+    {% if order_status == "pending" %}
+    <p class="mb-3"><span class="badge text-bg-secondary">결제대기</span></p>
+    <p class="mb-3">주문 정보가 저장되었습니다. 현재 상태는 결제 대기이며 실제 결제는 처리되지 않았습니다.</p>
+    {% elif order_status == "paid" %}
+    <p class="mb-3">
+      <span class="badge text-bg-primary">결제완료</span>
+      <span class="small text-body-secondary">상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다</span>
+    </p>
+    {% endif %}
     {% if test_mode %}
     <p class="mb-3">테스트 결제를 진행하면 현재 가격과 재고를 다시 확인한 뒤 주문을 확정합니다.</p>
     <form method="post" action="{{ url_for('main.confirm_order', order_id=order_id) }}">
@@ -20,7 +29,7 @@
       <button class="btn btn-success me-2" type="submit">테스트 결제 및 주문 확정</button>
     </form>
     {% else %}
-    <p class="mb-3">실제 결제 기능은 아직 활성화되지 않았습니다.</p>
+    <p class="mb-3">실제 결제 기능은 아직 활성화되지 않아 결제는 진행되지 않았습니다.</p>
     {% endif %}
     <div class="d-flex flex-wrap gap-2">
       <a class="btn btn-outline-dark" href="{{ url_for('mypage') }}">마이페이지로</a>
