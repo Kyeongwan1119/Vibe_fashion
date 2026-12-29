@@ -318,6 +318,7 @@ def kakao_login():
             "provider": "kakao",
             "options": {
                 "redirect_to": site_url() + "/auth/callback",
+                "query_params": {"prompt": "login"},
             },
         })
         if not response.url:

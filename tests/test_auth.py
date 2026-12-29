@@ -5,7 +5,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from flask import g, request, session
@@ -218,13 +218,39 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.location, oauth_url)
         self.supabase.auth.sign_in_with_oauth.assert_called_once_with({
             "provider": "kakao",
-            "options": {"redirect_to": "http://localhost/auth/callback"},
+            "options": {
+                "redirect_to": "http://localhost/auth/callback",
+                "query_params": {"prompt": "login"},
+            },
         })
         callback = self.client.get("/auth/callback?code=fake-code")
         self.assertEqual(callback.location, "/mypage")
         with self.client.session_transaction() as state:
             self.assertEqual(state["user_id"], "kakao-user")
             self.assertNotIn(CODE_VERIFIER_KEY, state)
+
+    def test_kakao_authorization_url_requests_reauthentication(self):
+        def unexpected_request(request):
+            self.fail(f"예상하지 못한 HTTP 요청: {request.method}")
+
+        with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as http_client:
+            def create_real_client(url, key, options):
+                options.httpx_client = http_client
+                return create_client(url, key, options=options)
+
+            with patch("routes.auth.create_client", side_effect=create_real_client):
+                response = self.client.get("/auth/kakao")
+
+        parsed = urlparse(response.location)
+        params = parse_qs(parsed.query)
+        self.assertEqual(parsed.path, "/auth/v1/authorize")
+        self.assertEqual(params.get("provider"), ["kakao"])
+        self.assertEqual(params.get("prompt"), ["login"])
+        self.assertEqual(params.get("redirect_to"), ["http://localhost/auth/callback"])
+        self.assertEqual(params.get("code_challenge_method"), ["s256"])
+        with self.client.session_transaction() as state:
+            self.assertIn(CODE_VERIFIER_KEY, state)
+            self.assertNotIn("user_id", state)
 
     def test_kakao_route_reports_oauth_failure(self):
         for result in (SimpleNamespace(url=None), AuthApiError("failure", 500, None)):
