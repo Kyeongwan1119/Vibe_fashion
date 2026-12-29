@@ -1,15 +1,32 @@
 import os
+import json
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlparse
 
-from flask import request, session
+import httpx
+from flask import g, request, session
+from supabase import create_client
 from supabase_auth.errors import AuthApiError
 
 from app_factory import create_app
 from routes.auth import AUTH_STORAGE_KEY, CODE_VERIFIER_KEY, FlaskSessionStorage
+
+
+def auth_result(user_id="user-1", email=None):
+    stored = {
+        "access_token": "access-secret",
+        "refresh_token": "refresh-secret",
+        "expires_at": int(time.time()) + 3600,
+    }
+    user = SimpleNamespace(id=user_id, email=email)
+    return SimpleNamespace(
+        user=user,
+        session=SimpleNamespace(**stored, user=user, model_dump_json=lambda: json.dumps(stored)),
+    )
 
 
 class AuthRouteTests(unittest.TestCase):
@@ -55,10 +72,8 @@ class AuthRouteTests(unittest.TestCase):
         factory = patch("routes.auth.create_client", return_value=self.supabase)
         self.supabase_factory = factory.start()
         self.addCleanup(factory.stop)
-        self.result = SimpleNamespace(
-            user=SimpleNamespace(id="user-1"),
-            session=SimpleNamespace(access_token="access-secret", refresh_token="refresh-secret"),
-        )
+        self.result = auth_result()
+        self.supabase.auth.get_session.return_value = self.result.session
 
     def post(self, url, data):
         self.client.get(url)
@@ -67,14 +82,8 @@ class AuthRouteTests(unittest.TestCase):
         return self.client.post(url, data=data)
 
     def test_login_keeps_tokens_out_of_flask_session_and_rotates_session(self):
-        stored_session = '{"access_token":"access-secret","refresh_token":"refresh-secret"}'
-
-        def sign_in_with_password(_):
-            options = self.supabase_factory.call_args.kwargs["options"]
-            options.storage.set_item(AUTH_STORAGE_KEY, stored_session)
-            return self.result
-
-        self.supabase.auth.sign_in_with_password.side_effect = sign_in_with_password
+        stored_session = self.result.session.model_dump_json()
+        self.supabase.auth.sign_in_with_password.return_value = self.result
         self.client.get("/auth/login")
         previous_cookie = self.client.get_cookie("session").value
         response = self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
@@ -119,7 +128,7 @@ class AuthRouteTests(unittest.TestCase):
         self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
         previous_cookie = self.client.get_cookie("session").value
         response = self.post("/auth/logout", {})
-        self.assertEqual(response.location, "/")
+        self.assertIn("success=logged_out", response.location)
         self.supabase.auth.sign_out.assert_called_once_with({"scope": "local"})
         self.assertIn("error=login_required", self.client.get("/mypage").location)
         old_client = self.app.test_client()
@@ -200,12 +209,8 @@ class AuthRouteTests(unittest.TestCase):
             return SimpleNamespace(url=oauth_url)
 
         self.supabase.auth.sign_in_with_oauth.side_effect = start_oauth
-        self.supabase.auth.exchange_code_for_session.return_value = SimpleNamespace(
-            user=SimpleNamespace(id="kakao-user", email="user@example.com"),
-            session=SimpleNamespace(
-                access_token="access-secret",
-                refresh_token="refresh-secret",
-            ),
+        self.supabase.auth.exchange_code_for_session.return_value = auth_result(
+            "kakao-user", "user@example.com"
         )
 
         response = self.client.get("/auth/kakao")
@@ -235,12 +240,11 @@ class AuthRouteTests(unittest.TestCase):
                 self.assertIn("카카오 로그인을 시작하지 못했습니다".encode(), self.client.get(response.location).data)
 
     def test_oauth_callback_exchanges_code_and_saves_user_identity(self):
-        self.supabase.auth.exchange_code_for_session.return_value = SimpleNamespace(
-            user=SimpleNamespace(id="microsoft-user", email="user@example.com"),
-            session=SimpleNamespace(
-                access_token="access-secret",
-                refresh_token="refresh-secret",
-            ),
+        self.supabase.auth.exchange_code_for_session.return_value = auth_result(
+            "microsoft-user", "user@example.com"
+        )
+        self.supabase.auth.get_session.return_value = (
+            self.supabase.auth.exchange_code_for_session.return_value.session
         )
         with self.client.session_transaction() as state:
             state[CODE_VERIFIER_KEY] = "oauth-verifier"
@@ -257,6 +261,8 @@ class AuthRouteTests(unittest.TestCase):
             self.assertNotIn(CODE_VERIFIER_KEY, state)
             self.assertNotIn("access_token", state)
             self.assertNotIn("refresh_token", state)
+            stored = self.app.session_interface.cache.get(f"supabase-auth-session:{state.sid}")
+            self.assertEqual(json.loads(stored)["refresh_token"], "refresh-secret")
         self.assertEqual(self.client.get("/mypage").status_code, 200)
 
     def test_oauth_callback_requires_code_and_matching_pkce_verifier(self):
@@ -527,6 +533,10 @@ class AuthRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), patch("app_factory.load_dotenv"):
             app = create_app()
         self.assertEqual(app.test_client().get("/auth/login").status_code, 503)
+        client = app.test_client()
+        with client.session_transaction() as state:
+            state["user_id"] = "user-1"
+        self.assertEqual(client.get("/mypage").status_code, 503)
 
     def test_flask_secret_key_enables_auth_with_default_session_storage(self):
         with patch.dict(os.environ, {
@@ -551,21 +561,14 @@ class AuthRouteTests(unittest.TestCase):
         ):
             app = create_app()
 
-        expected_dir = os.path.join(
-            self.directory.name, "data", "vibe-fashion", "sessions"
-        )
         self.assertTrue(app.config["AUTH_ENABLED"])
         self.assertNotIn("SESSION_FILE_DIR", app.config)
-        self.assertEqual(app.session_interface.cache._path, expected_dir)
-        self.assertEqual(app.config["SESSION_TYPE"], "cachelib")
+        self.assertEqual(app.session_interface.cache._path, self.directory.name)
+        self.assertEqual(app.config["SESSION_TYPE"], "filesystem")
         client = app.test_client()
-        with client.session_transaction(
-            base_url="https://vibe-fashion-test.azurewebsites.net"
-        ) as state:
-            state["user_id"] = "user-1"
         self.assertEqual(
             client.get(
-                "/mypage", base_url="https://vibe-fashion-test.azurewebsites.net"
+                "/auth/login", base_url="https://vibe-fashion-test.azurewebsites.net"
             ).status_code,
             200,
         )
@@ -582,6 +585,17 @@ class AuthRouteTests(unittest.TestCase):
             app = create_app()
 
         self.assertFalse(app.config["SESSION_COOKIE_SECURE"])
+
+    def test_https_site_url_sets_secure_cookie(self):
+        with patch.dict(os.environ, {"SITE_URL": "https://localhost"}), patch(
+            "app_factory.load_dotenv"
+        ), patch("flask_session.defaults.Defaults.SESSION_FILE_DIR", self.directory.name):
+            app = create_app()
+        response = app.test_client().get("/auth/login", base_url="https://localhost")
+        cookie = response.headers["Set-Cookie"]
+        self.assertIn("Secure", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
 
     def test_azure_without_secret_key_keeps_auth_disabled(self):
         with patch.dict(os.environ, {
@@ -627,6 +641,173 @@ class AuthRouteTests(unittest.TestCase):
         ):
             app = create_app()
         self.assertEqual(app.config["SECRET_KEY"], "primary-secret")
+
+
+class SupabaseSessionIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        env = patch.dict(os.environ, {
+            "SECRET_KEY": "test-secret",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_PUBLISHABLE_KEY": "publishable-key",
+            "SITE_URL": "http://localhost",
+        }, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        with patch("app_factory.load_dotenv"), patch(
+            "flask_session.defaults.Defaults.SESSION_FILE_DIR", self.directory.name
+        ):
+            self.app = create_app()
+        self.app.config["TESTING"] = True
+        self.requests = []
+        self.fail_refresh = False
+
+        def supabase_request(req):
+            self.requests.append(req)
+            if req.url.path == "/auth/v1/token":
+                body = json.loads(req.content)
+                if req.url.params["grant_type"] == "refresh_token":
+                    if self.fail_refresh:
+                        return httpx.Response(400, json={
+                            "code": "refresh_token_not_found", "msg": "invalid refresh token"
+                        })
+                    user_id = body["refresh_token"].removeprefix("refresh-")
+                    return httpx.Response(200, json=self.token_response(user_id, refreshed=True))
+                user_id = body["email"].split("@")[0]
+                return httpx.Response(200, json=self.token_response(user_id))
+            if req.url.path.startswith("/rest/v1/"):
+                return httpx.Response(200, json=[])
+            if req.url.path == "/auth/v1/logout":
+                return httpx.Response(204)
+            return httpx.Response(404, json={"message": "unexpected request"})
+
+        transport = httpx.MockTransport(supabase_request)
+        http_client = httpx.Client(transport=transport)
+        self.addCleanup(http_client.close)
+
+        def client_factory(url, key, options):
+            options.httpx_client = http_client
+            return create_client(url, key, options=options)
+
+        factory = patch("routes.auth.create_client", side_effect=client_factory)
+        factory.start()
+        self.addCleanup(factory.stop)
+
+        def private_data(table):
+            g.supabase.table(table).select("*").execute()
+            return "ok"
+
+        self.app.add_url_rule("/_test-private/<table>", view_func=private_data)
+
+    @staticmethod
+    def token_response(user_id, refreshed=False):
+        return {
+            "access_token": f"access-{user_id}" + ("-new" if refreshed else ""),
+            "refresh_token": f"refresh-{user_id}" + ("-new" if refreshed else ""),
+            "expires_in": 3600,
+            "expires_at": int(time.time()) + (3600 if refreshed or user_id != "expired" else -10),
+            "token_type": "bearer",
+            "user": {
+                "id": user_id,
+                "email": f"{user_id}@example.com",
+                "app_metadata": {},
+                "user_metadata": {},
+                "aud": "authenticated",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        }
+
+    def login(self, client, user_id):
+        client.get("/auth/login")
+        with client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+        return client.post("/auth/login", data={
+            "email": f"{user_id}@example.com", "password": "pw", "csrf_token": csrf_token
+        })
+
+    def test_user_clients_send_isolated_jwts_to_private_tables(self):
+        first = self.app.test_client()
+        second = self.app.test_client()
+        self.login(first, "one")
+        self.login(second, "two")
+        for table in ("profiles", "carts", "orders", "refunds"):
+            self.assertEqual(first.get(f"/_test-private/{table}").status_code, 200)
+            self.assertEqual(second.get(f"/_test-private/{table}").status_code, 200)
+        requests = [req for req in self.requests if req.url.path.startswith("/rest/v1/")]
+        self.assertEqual(len(requests), 8)
+        for index, req in enumerate(requests):
+            self.assertEqual(req.headers["apikey"], "publishable-key")
+            self.assertEqual(req.headers["authorization"], f"Bearer access-{'one' if index % 2 == 0 else 'two'}")
+
+    def test_expired_session_refreshes_and_persists_both_tokens(self):
+        client = self.app.test_client()
+        login = self.login(client, "expired")
+        self.assertNotIn("access-expired", login.headers["Set-Cookie"])
+        self.assertNotIn("refresh-expired", login.headers["Set-Cookie"])
+        self.assertEqual(client.get("/_test-private/profiles").status_code, 200)
+        self.assertEqual(client.get("/_test-private/carts").status_code, 200)
+        refreshes = [req for req in self.requests if req.url.params.get("grant_type") == "refresh_token"]
+        self.assertEqual(len(refreshes), 1)
+        self.assertEqual(json.loads(refreshes[0].content)["refresh_token"], "refresh-expired")
+        requests = [req for req in self.requests if req.url.path.startswith("/rest/v1/")]
+        self.assertTrue(all(req.headers["authorization"] == "Bearer access-expired-new" for req in requests))
+        with client.session_transaction() as state:
+            stored = self.app.session_interface.cache.get(f"supabase-auth-session:{state.sid}")
+            self.assertNotIn("access_token", state)
+            self.assertNotIn("refresh_token", state)
+        self.assertEqual(json.loads(stored)["refresh_token"], "refresh-expired-new")
+
+    def test_failed_refresh_clears_session_and_requires_login(self):
+        client = self.app.test_client()
+        self.login(client, "expired")
+        old_cookie = client.get_cookie("session").value
+        with client.session_transaction() as state:
+            cache_key = f"supabase-auth-session:{state.sid}"
+        self.fail_refresh = True
+        with self.assertLogs(self.app.logger, level="WARNING") as logs:
+            response = client.get("/_test-private/profiles")
+        self.assertIn("error=session_expired", response.location)
+        self.assertNotIn("refresh-expired", " ".join(logs.output))
+        self.assertIsNone(self.app.session_interface.cache.get(cache_key))
+        self.assertFalse(any(req.url.path.startswith("/rest/v1/") for req in self.requests))
+        old_client = self.app.test_client()
+        old_client.set_cookie("session", old_cookie)
+        self.assertIn("error=login_required", old_client.get("/mypage").location)
+
+    def test_missing_or_mismatched_auth_session_is_rejected(self):
+        for action in ("missing", "mismatched"):
+            with self.subTest(action=action):
+                client = self.app.test_client()
+                self.login(client, "one")
+                with client.session_transaction() as state:
+                    if action == "missing":
+                        self.app.session_interface.cache.delete(
+                            f"supabase-auth-session:{state.sid}"
+                        )
+                    else:
+                        state["user_id"] = "another-user"
+                response = client.get("/_test-private/profiles")
+                self.assertIn("error=session_expired", response.location)
+                self.assertIn("error=login_required", client.get("/mypage").location)
+        self.assertFalse(any(req.url.path.startswith("/rest/v1/") for req in self.requests))
+
+    def test_logout_revokes_sdk_session_and_removes_server_tokens(self):
+        client = self.app.test_client()
+        self.login(client, "one")
+        previous_cookie = client.get_cookie("session").value
+        with client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+            cache_key = f"supabase-auth-session:{state.sid}"
+        response = client.post("/auth/logout", data={"csrf_token": csrf_token})
+        self.assertIn("success=logged_out", response.location)
+        logout_requests = [req for req in self.requests if req.url.path == "/auth/v1/logout"]
+        self.assertEqual(len(logout_requests), 1)
+        self.assertEqual(logout_requests[0].headers["authorization"], "Bearer access-one")
+        self.assertIsNone(self.app.session_interface.cache.get(cache_key))
+        old_client = self.app.test_client()
+        old_client.set_cookie("session", previous_cookie)
+        self.assertIn("error=login_required", old_client.get("/mypage").location)
 
 
 if __name__ == "__main__":

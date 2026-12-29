@@ -6,7 +6,7 @@ from functools import wraps
 from urllib.parse import urlsplit
 
 import httpx
-from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, g, redirect, render_template, request, session, url_for
 from supabase import ClientOptions, create_client
 from supabase_auth._sync.storage import SyncSupportedStorage
 from supabase_auth.errors import AuthApiError, AuthError
@@ -28,12 +28,14 @@ MESSAGES = {
     "kakao_oauth_failed": "카카오 로그인을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.",
     "callback_failed": "소셜 로그인 인증에 실패했습니다. 다시 로그인해 주세요.",
     "login_required": "로그인이 필요합니다.",
+    "session_expired": "로그인 세션이 만료되었습니다. 다시 로그인해 주세요.",
     "reset_required": "비밀번호 재설정 링크를 먼저 확인해 주세요.",
     "reset_sent": (
         "계정이 존재하면 메일을 보냅니다. 링크는 요청을 시작한 같은 브라우저에서 "
         "열어 주세요."
     ),
     "password_changed": "비밀번호가 변경되었습니다. 다시 로그인해 주세요.",
+    "logged_out": "로그아웃되었습니다. 다시 이용하려면 로그인해 주세요.",
     "email_confirmed": "이메일 인증이 완료되었습니다. 로그인해 주세요.",
     "logout_partial": "이 기기에서는 로그아웃했지만 인증 서버 로그아웃은 완료되지 않았습니다.",
     "callback_host_mismatch": "인증 링크는 요청을 시작한 주소와 같은 호스트에서 열어 주세요.",
@@ -146,6 +148,36 @@ def get_client():
     )
 
 
+def clear_auth_session():
+    FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
+    session.clear()
+
+
+def authenticated_client():
+    client = get_client()
+    auth_session = client.auth.get_session()
+    if not auth_session or not auth_session.access_token or not auth_session.refresh_token:
+        raise ValueError("유효한 인증 세션이 없습니다.")
+    if session.get("user_id") and str(auth_session.user.id) != session["user_id"]:
+        raise ValueError("인증 세션의 사용자가 일치하지 않습니다.")
+    client.postgrest.auth(auth_session.access_token)
+    return client
+
+
+def load_authenticated_user():
+    if not session.get("user_id") or request.endpoint == "static":
+        return None
+    if not current_app.config.get("AUTH_ENABLED"):
+        abort(503, description="인증 서비스를 사용할 수 없습니다.")
+    try:
+        g.supabase = authenticated_client()
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning("인증 세션 갱신 또는 조회 실패 (%s).", type(error).__name__)
+        clear_auth_session()
+        return redirect(url_for("auth.login", error="session_expired"))
+    return None
+
+
 def render_form(template):
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_urlsafe(32)
@@ -183,8 +215,15 @@ def site_url():
 
 
 def save_session(result, recovery=False):
-    if not result.user or not result.session:
+    if (
+        not result.user
+        or not result.session
+        or not result.session.access_token
+        or not result.session.refresh_token
+        or not result.session.expires_at
+    ):
         raise ValueError("Supabase 인증 응답에 세션이 없습니다.")
+    FlaskSessionStorage().set_item(AUTH_STORAGE_KEY, result.session.model_dump_json())
     old_sid = getattr(session, "sid", None)
     session.clear()
     session["csrf_token"] = secrets.token_urlsafe(32)
@@ -317,16 +356,14 @@ def callback():
 @login_required
 def logout():
     try:
-        client = get_client()
+        client = g.supabase
         client.auth.sign_out({"scope": "local"})
     except (AuthError, httpx.HTTPError, ValueError) as error:
         current_app.logger.warning("Supabase 로그아웃 실패 (%s).", type(error).__name__)
-        FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
-        session.clear()
+        clear_auth_session()
         return redirect(url_for("auth.login", error="logout_partial"))
-    FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
-    session.clear()
-    return redirect(url_for("main.home"))
+    clear_auth_session()
+    return redirect(url_for("auth.login", success="logged_out"))
 
 
 @auth.route("/signup", methods=["GET", "POST"])
@@ -478,12 +515,16 @@ def reset_password():
         if password != request.form.get("password_confirm", ""):
             return redirect(url_for("auth.reset_password", error="password_mismatch"))
         try:
-            client = get_client()
+            client = authenticated_client()
+        except (AuthError, httpx.HTTPError, ValueError) as error:
+            current_app.logger.warning("복구 세션 갱신 또는 조회 실패 (%s).", type(error).__name__)
+            clear_auth_session()
+            return redirect(url_for("auth.login", error="session_expired"))
+        try:
             client.auth.update_user({"password": password})
         except (AuthError, httpx.HTTPError, ValueError) as error:
             return redirect(url_for("auth.reset_password", error=auth_error(error)))
-        FlaskSessionStorage().remove_item(AUTH_STORAGE_KEY)
-        session.clear()
+        clear_auth_session()
         return redirect(url_for("auth.login", success="password_changed"))
     return render_form("auth/reset_password.html")
 

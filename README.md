@@ -22,16 +22,16 @@
   두 비밀키
   이름이 모두 설정되어 있으면 `SECRET_KEY`가 우선합니다. `SITE_URL`을 설정하지
   않으면 현재 요청 origin을 사용합니다. 운영 환경에서는 HTTPS 주소를 설정하세요.
-- Flask-Session 파일 세션은 로컬에서는 기본 `flask_session` 위치를 사용합니다.
-  Azure App Service에서는 별도 설정 없이 지속형 `HOME/data/vibe-fashion/sessions`
-  위치를 사용하며, 시작 시 저장소 읽기·쓰기를 확인합니다. Azure의 `HOME` 저장소가
-  쓰기 가능하고 지속되는지 확인하세요. 파일 세션은 인스턴스 간 공유 방식에
-  의존하므로 여러 인스턴스로 확장하기 전에 공유 세션 저장소를 구성해야 합니다.
-  필수 Supabase 키, secret key 또는 Azure `HOME`이 없으면 인증이 비활성화되고
-  로그에 누락된 설정 이름이 표시됩니다.
-- 세션 쿠키는 Azure App Service에서 HTTPS 전용(`Secure`)으로 설정되고 로컬
-  개발에서는 HTTP 테스트가 가능하도록 해제됩니다. 이 설정은 `SITE_URL`이 아닌
-  Azure App Service 환경 표시 변수를 사용합니다.
+- Flask-Session 파일 세션은 기본 `flask_session` 위치를 사용합니다.
+  Azure App Service에서는 시작 시 해당 위치의 읽기·쓰기를 확인하지만,
+  재배포·재시작 이후의 지속성은 보장하지 않습니다. 배포 환경에서 해당 위치가
+  안전하고 쓰기 가능하며 지속되는지 별도로 확인하세요. 파일 세션은 인스턴스 간
+  공유되지 않으므로 여러 인스턴스로 확장하기 전에 공유 저장소를 구성해야 합니다.
+  필수 Supabase 키 또는 secret key가 없으면 인증이 비활성화되고 로그에 누락된
+  설정 이름이 표시됩니다.
+- 세션 쿠키에는 세션 식별자만 저장하며 `HttpOnly`, `SameSite=Lax`를 적용합니다.
+  Azure App Service 또는 `SITE_URL`이 HTTPS인 환경에서는 `Secure`도 적용합니다.
+  다른 HTTPS 배포에서도 반드시 HTTPS `SITE_URL`을 설정하세요.
 - `SITE_URL`은 사용자가 실제로 접속하는 주소와 같은 hostname을 사용합니다.
   예를 들어 `127.0.0.1`로 접속하면 `SITE_URL`도 `127.0.0.1`로 설정하고,
   `localhost`로 접속하면 `localhost`로 설정합니다. Supabase Auth의 URL
@@ -60,3 +60,10 @@
 - 로그아웃하면 현재 브라우저의 서버 세션을 삭제하고 Supabase의 현재 세션을
   종료합니다. 로그아웃 요청은 CSRF 보호를 위해 POST로 처리합니다. Supabase 연결
   실패 시 로컬 로그아웃과 함께 오류를 표시합니다.
+- 로그인된 요청은 매번 별도 Supabase 클라이언트를 만들고 서버에 저장된 사용자
+  access token을 PostgREST에 전달합니다. 만료된 토큰은 서버 측 refresh token으로
+  갱신하며, 갱신 실패 시 세션을 삭제하고 재로그인을 안내합니다. `profiles`,
+  `carts`, `orders`, `refunds`를 구현할 때는 요청 범위의 `g.supabase`를 사용하고
+  각 테이블의 RLS 정책을 Supabase에서 설정해야 합니다. 현재 이 테이블들의 조회
+  라우트와 RLS 정책은 프로젝트에 포함되어 있지 않습니다.
+- 프록시, 웹 서버 및 외부 로깅에서도 인증 헤더와 토큰이 기록되지 않도록 설정하세요.
