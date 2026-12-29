@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from flask import g, request, session
 from supabase import create_client
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthApiError, AuthWeakPasswordError
 
 from app_factory import create_app
 from routes.auth import AUTH_STORAGE_KEY, CODE_VERIFIER_KEY, FlaskSessionStorage
@@ -74,6 +74,10 @@ class AuthRouteTests(unittest.TestCase):
         self.addCleanup(factory.stop)
         self.result = auth_result()
         self.supabase.auth.get_session.return_value = self.result.session
+        self.supabase.auth.get_user.return_value = SimpleNamespace(user=SimpleNamespace(
+            id="user-1", email="user@example.com",
+            identities=[SimpleNamespace(provider="email")],
+        ))
         self.supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
 
     def post(self, url, data):
@@ -160,6 +164,129 @@ class AuthRouteTests(unittest.TestCase):
             response = self.client.get("/mypage")
         self.assertEqual(response.status_code, 503)
         self.assertIn("내 정보를 불러오지 못했습니다", response.get_data(as_text=True))
+
+    def test_password_change_visibility_follows_email_identity(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        self.supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [{
+            "full_name": "사용자", "email": "user@example.com", "phone": None,
+        }]
+        user = self.supabase.auth.get_user.return_value.user
+        for providers, visible in ((["email"], True), (["azure"], False),
+                                   (["kakao"], False), (["kakao", "email"], True),
+                                   ([], False)):
+            with self.subTest(providers=providers):
+                user.identities = [SimpleNamespace(provider=value) for value in providers]
+                html = self.client.get("/mypage").get_data(as_text=True)
+                self.assertEqual('action="/mypage/change-password"' in html, visible)
+                if visible:
+                    profile_tab = html.split('id="profile" role="tabpanel"', 1)[1].split(
+                        '<section class="tab-pane fade" id="orders"', 1
+                    )[0]
+                    self.assertLess(profile_tab.index("내 정보 수정"), profile_tab.index("비밀번호 변경"))
+                    for field in ("current_password", "new_password", "password_confirm"):
+                        self.assertIn(f'name="{field}"', profile_tab)
+
+    def test_password_change_verifies_user_and_keeps_authenticated_session(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        verifier = Mock()
+        verifier.auth.sign_in_with_password.return_value = self.result
+        self.supabase_factory.side_effect = lambda url, key, options: (
+            self.supabase if options.persist_session else verifier
+        )
+        response = self.post("/mypage/change-password", {
+            "current_password": "pw", "new_password": "new-password",
+            "password_confirm": "new-password",
+        })
+        self.assertEqual(response.location, "/mypage?success=password_changed")
+        verifier.auth.sign_in_with_password.assert_called_once_with({
+            "email": "user@example.com", "password": "pw",
+        })
+        verifier.auth.sign_out.assert_called_once_with({"scope": "local"})
+        self.supabase.auth.update_user.assert_called_once_with({"password": "new-password"})
+        self.assertIn("비밀번호가 변경되었습니다", self.client.get(response.location).get_data(as_text=True))
+        with self.client.session_transaction() as state:
+            self.assertEqual(state["user_id"], "user-1")
+
+    def test_password_change_rejects_bad_input_and_credentials(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        verifier = Mock()
+        verifier.auth.sign_in_with_password.return_value = self.result
+        self.supabase_factory.side_effect = lambda url, key, options: (
+            self.supabase if options.persist_session else verifier
+        )
+        for data, error in (
+            ({"current_password": "", "new_password": "new", "password_confirm": "new"}, "invalid_input"),
+            ({"current_password": "pw", "new_password": "new", "password_confirm": "other"}, "password_mismatch"),
+            ({"current_password": "pw", "new_password": "pw", "password_confirm": "pw"}, "same_password"),
+        ):
+            with self.subTest(error=error):
+                response = self.post("/mypage/change-password", data)
+                self.assertIn(f"error={error}", response.location)
+                if error == "same_password":
+                    self.assertIn(
+                        "새로운 비밀번호가 현재 비밀번호와 동일합니다",
+                        self.client.get(response.location).get_data(as_text=True),
+                    )
+                self.supabase.auth.update_user.assert_not_called()
+        verifier.auth.sign_in_with_password.side_effect = AuthApiError(
+            "invalid login", 400, "invalid_credentials"
+        )
+        response = self.post("/mypage/change-password", {
+            "current_password": "bad", "new_password": "new", "password_confirm": "new",
+        })
+        self.assertIn("현재 비밀번호가 일치하지 않습니다", self.client.get(response.location).get_data(as_text=True))
+        self.supabase.auth.update_user.assert_not_called()
+
+    def test_password_change_rejects_social_csrf_and_mismatched_identity(self):
+        self.assertIn("error=login_required", self.client.post("/mypage/change-password").location)
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        self.assertEqual(self.client.get("/mypage/change-password").status_code, 405)
+        data = {"current_password": "pw", "new_password": "new", "password_confirm": "new"}
+        self.assertEqual(self.client.post("/mypage/change-password", data=data).status_code, 400)
+        self.supabase.auth.get_user.return_value.user.identities = [SimpleNamespace(provider="kakao")]
+        self.assertIn("error=unavailable", self.post("/mypage/change-password", data.copy()).location)
+        self.supabase.auth.get_user.return_value.user.identities = [SimpleNamespace(provider="email")]
+        verifier = Mock()
+        verifier.auth.sign_in_with_password.return_value = auth_result(user_id="other-user")
+        self.supabase_factory.side_effect = lambda url, key, options: (
+            self.supabase if options.persist_session else verifier
+        )
+        self.assertIn("error=auth_error", self.post("/mypage/change-password", data.copy()).location)
+        verifier.auth.sign_out.assert_called_once_with({"scope": "local"})
+        self.supabase.auth.update_user.assert_not_called()
+
+    def test_password_change_reports_supabase_policy_errors(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        verifier = Mock()
+        verifier.auth.sign_in_with_password.return_value = self.result
+        self.supabase_factory.side_effect = lambda url, key, options: (
+            self.supabase if options.persist_session else verifier
+        )
+        self.supabase.auth.update_user.side_effect = AuthWeakPasswordError("weak", 422, ["length"])
+        response = self.post("/mypage/change-password", {
+            "current_password": "pw", "new_password": "x", "password_confirm": "x",
+        })
+        self.assertIn("Supabase 비밀번호 정책", self.client.get(response.location).get_data(as_text=True))
+
+    def test_password_change_reports_verification_service_failure(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        verifier = Mock()
+        verifier.auth.sign_in_with_password.side_effect = httpx.ConnectError("unavailable")
+        self.supabase_factory.side_effect = lambda url, key, options: (
+            self.supabase if options.persist_session else verifier
+        )
+        response = self.post("/mypage/change-password", {
+            "current_password": "pw", "new_password": "new", "password_confirm": "new",
+        })
+        self.assertIn("error=auth_error", response.location)
+        self.assertIn("요청을 처리하지 못했습니다", self.client.get(response.location).get_data(as_text=True))
+        self.supabase.auth.update_user.assert_not_called()
 
     def test_logout_revokes_current_session_and_clears_server_state(self):
         self.supabase.auth.sign_in_with_password.return_value = self.result
@@ -311,6 +438,10 @@ class AuthRouteTests(unittest.TestCase):
         self.supabase.auth.get_session.return_value = (
             self.supabase.auth.exchange_code_for_session.return_value.session
         )
+        self.supabase.auth.get_user.return_value.user.id = "microsoft-user"
+        self.supabase.auth.get_user.return_value.user.identities = [
+            SimpleNamespace(provider="azure")
+        ]
         with self.client.session_transaction() as state:
             state[CODE_VERIFIER_KEY] = "oauth-verifier"
 
@@ -741,7 +872,11 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
                     user_id = body["refresh_token"].removeprefix("refresh-")
                     return httpx.Response(200, json=self.token_response(user_id, refreshed=True))
                 user_id = body["email"].split("@")[0]
-                return httpx.Response(200, json=self.token_response(user_id))
+                token = self.token_response(user_id)
+                if body["password"] == "current":
+                    token["access_token"] = f"reauth-{user_id}"
+                    token["refresh_token"] = f"reauth-refresh-{user_id}"
+                return httpx.Response(200, json=token)
             if req.url.path.startswith("/rest/v1/"):
                 if req.url.path == "/rest/v1/profiles" and "id" in req.url.params:
                     user_id = req.url.params["id"].removeprefix("eq.")
@@ -750,6 +885,16 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
                 return httpx.Response(200, json=[])
             if req.url.path == "/auth/v1/logout":
                 return httpx.Response(204)
+            if req.url.path == "/auth/v1/user":
+                user_id = req.headers["authorization"].removeprefix("Bearer access-").removesuffix("-new")
+                user = self.token_response(user_id)["user"]
+                user["identities"] = [{
+                    "id": user_id, "identity_id": user_id,
+                    "user_id": user_id, "identity_data": {},
+                    "provider": "email", "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }]
+                return httpx.Response(200, json=user)
             return httpx.Response(404, json={"message": "unexpected request"})
 
         transport = httpx.MockTransport(supabase_request)
@@ -785,6 +930,7 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
                 "user_metadata": {},
                 "aud": "authenticated",
                 "created_at": "2026-01-01T00:00:00Z",
+                "identities": [],
             },
         }
 
@@ -829,6 +975,29 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
             self.assertEqual(req.headers["apikey"], "publishable-key")
             self.assertEqual(req.headers["authorization"], f"Bearer access-{user_id}")
             self.assertEqual(req.url.params["id"], f"eq.{user_id}")
+
+    def test_password_change_uses_isolated_reauthentication_and_original_jwt(self):
+        client = self.app.test_client()
+        self.login(client, "one")
+        with client.session_transaction() as state:
+            csrf_token = state["csrf_token"]
+            cache_key = f"supabase-auth-session:{state.sid}"
+        response = client.post("/mypage/change-password", data={
+            "csrf_token": csrf_token, "current_password": "current",
+            "new_password": "new-password", "password_confirm": "new-password",
+        })
+        self.assertEqual(response.location, "/mypage?success=password_changed")
+        logout = [req for req in self.requests if req.url.path == "/auth/v1/logout"]
+        self.assertEqual(len(logout), 1)
+        self.assertEqual(logout[0].headers["authorization"], "Bearer reauth-one")
+        updates = [req for req in self.requests if req.url.path == "/auth/v1/user" and req.method == "PUT"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0].headers["authorization"], "Bearer access-one")
+        self.assertEqual(json.loads(updates[0].content), {"password": "new-password"})
+        stored = json.loads(self.app.session_interface.cache.get(cache_key))
+        self.assertEqual(stored["access_token"], "access-one")
+        self.assertEqual(stored["refresh_token"], "refresh-one")
+        self.assertEqual(client.get("/mypage").status_code, 200)
 
     def test_expired_session_refreshes_and_persists_both_tokens(self):
         client = self.app.test_client()

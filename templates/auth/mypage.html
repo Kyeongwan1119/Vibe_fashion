@@ -16,6 +16,8 @@
   </ul>
   <div class="tab-content pt-4">
     <section class="tab-pane fade show active" id="profile" role="tabpanel" aria-labelledby="profile-tab" tabindex="0">
+      {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+      {% if success %}<div class="alert alert-success" role="status">{{ success }}</div>{% endif %}
       {% if profile %}
       <div class="row">
         <div class="col-md-8 col-lg-6">
@@ -41,6 +43,29 @@
       </div>
       {% else %}
       <p class="alert alert-warning" role="alert">프로필 정보를 찾을 수 없습니다.</p>
+      {% endif %}
+      {% if can_change_password %}
+      <div class="row">
+        <div class="col-md-8 col-lg-6">
+          <h2 class="h5 mt-4">비밀번호 변경</h2>
+          <form method="post" action="{{ url_for('change_password') }}">
+            <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+            <div class="mb-3">
+              <label class="form-label" for="current-password">현재 비밀번호</label>
+              <input class="form-control" id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="new-password">새 비밀번호</label>
+              <input class="form-control" id="new-password" name="new_password" type="password" autocomplete="new-password" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="password-confirm">새 비밀번호 확인</label>
+              <input class="form-control" id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" required>
+            </div>
+            <button type="submit" class="btn btn-dark">비밀번호 변경</button>
+          </form>
+        </div>
+      </div>
       {% endif %}
     </section>
     <section class="tab-pane fade" id="orders" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">

@@ -10,7 +10,7 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 from postgrest.exceptions import APIError
 from supabase import ClientOptions, create_client
 from supabase_auth._sync.storage import SyncSupportedStorage
-from supabase_auth.errors import AuthApiError, AuthError
+from supabase_auth.errors import AuthApiError, AuthError, AuthWeakPasswordError
 
 auth = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -131,22 +131,20 @@ class FlaskSessionStorage(SyncSupportedStorage):
             cache.delete(old_key)
 
 
-def get_client():
+def get_client(persist_session=True):
     url = os.getenv("SUPABASE_URL")
     key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     if not url or not key:
         current_app.logger.error("Supabase 인증 환경 변수가 설정되지 않았습니다.")
         abort(503, description="인증 서비스를 사용할 수 없습니다.")
-    return create_client(
-        url,
-        key,
-        options=ClientOptions(
-            flow_type="pkce",
-            auto_refresh_token=False,
-            persist_session=True,
-            storage=FlaskSessionStorage(),
-        ),
+    options = ClientOptions(
+        flow_type="pkce",
+        auto_refresh_token=False,
+        persist_session=persist_session,
     )
+    if persist_session:
+        options.storage = FlaskSessionStorage()
+    return create_client(url, key, options=options)
 
 
 def clear_auth_session():
@@ -531,19 +529,103 @@ def reset_password():
     return render_form("auth/reset_password.html")
 
 
+PASSWORD_CHANGE_ERRORS = {
+    "invalid_input": MESSAGES["invalid_input"],
+    "password_mismatch": MESSAGES["password_mismatch"],
+    "current_password_mismatch": "현재 비밀번호가 일치하지 않습니다",
+    "same_password": "새로운 비밀번호가 현재 비밀번호와 동일합니다",
+    "weak_password": "Supabase 비밀번호 정책에 맞는 비밀번호를 입력해 주세요.",
+    "unavailable": "이 계정은 비밀번호를 변경할 수 없습니다.",
+    "auth_error": MESSAGES["auth_error"],
+}
+
+
+def current_email_user():
+    response = g.supabase.auth.get_user()
+    user = response.user if response else None
+    if not user or str(user.id) != session["user_id"]:
+        raise ValueError("인증된 사용자 정보가 일치하지 않습니다.")
+    return user
+
+
+def has_email_identity(user):
+    return bool(user.email and any(
+        identity.provider == "email" for identity in (user.identities or [])
+    ))
+
+
 @login_required
 def mypage():
     try:
+        user = current_email_user()
         result = (
             g.supabase.table("profiles")
             .select("full_name,email,phone")
             .eq("id", session["user_id"])
             .execute()
         )
-    except (APIError, httpx.HTTPError) as error:
-        current_app.logger.warning("프로필 조회 실패 (%s).", type(error).__name__)
+    except (APIError, AuthError, httpx.HTTPError, ValueError) as error:
+        current_app.logger.warning("마이페이지 정보 조회 실패 (%s).", type(error).__name__)
         abort(503, description="내 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
     profile = result.data[0] if result.data else None
-    response = current_app.make_response(render_template("auth/mypage.html", profile=profile))
+    response = current_app.make_response(render_template(
+        "auth/mypage.html",
+        profile=profile,
+        can_change_password=has_email_identity(user),
+        error=PASSWORD_CHANGE_ERRORS.get(request.args.get("error")),
+        success="비밀번호가 변경되었습니다" if request.args.get("success") == "password_changed" else None,
+    ))
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@login_required
+def change_password():
+    ensure_auth_configured()
+
+    def result(**kwargs):
+        response = redirect(url_for("mypage", **kwargs))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    current_password = request.form.get("current_password", "")
+    new_password = request.form.get("new_password", "")
+    if not current_password or not new_password:
+        return result(error="invalid_input")
+    if new_password != request.form.get("password_confirm", ""):
+        return result(error="password_mismatch")
+    try:
+        user = current_email_user()
+        if not has_email_identity(user):
+            return result(error="unavailable")
+        verifier = get_client(persist_session=False)
+        try:
+            verified = verifier.auth.sign_in_with_password({
+                "email": user.email,
+                "password": current_password,
+            })
+        except AuthApiError as error:
+            if error.code == "invalid_credentials":
+                auth_error(error)
+                return result(error="current_password_mismatch")
+            raise
+        if not verified.user or not verified.session:
+            raise ValueError("비밀번호 재인증 응답에 세션이 없습니다.")
+        verified_user_id = str(verified.user.id)
+        verifier.auth.sign_out({"scope": "local"})
+        if verified_user_id != session["user_id"]:
+            raise ValueError("비밀번호 재인증 사용자가 일치하지 않습니다.")
+        if new_password == current_password:
+            return result(error="same_password")
+        g.supabase.auth.update_user({"password": new_password})
+    except (AuthError, httpx.HTTPError, ValueError) as error:
+        error_code = auth_error(error)
+        if isinstance(error, AuthWeakPasswordError):
+            error_code = "weak_password"
+        elif isinstance(error, AuthApiError):
+            if error.code == "weak_password":
+                error_code = "weak_password"
+            elif error.code == "same_password":
+                error_code = "same_password"
+        return result(error=error_code if error_code in PASSWORD_CHANGE_ERRORS else "auth_error")
+    return result(success="password_changed")
