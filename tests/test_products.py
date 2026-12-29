@@ -17,6 +17,7 @@ class ProductRouteTests(unittest.TestCase):
         app = Flask(__name__, template_folder="../templates")
         app.register_blueprint(main)
         app.register_blueprint(auth)
+        app.add_url_rule("/mypage", endpoint="mypage", view_func=lambda: "")
         app.config["TESTING"] = True
         app.config["SECRET_KEY"] = "test-secret"
         self.supabase = Mock()
@@ -79,6 +80,42 @@ class ProductRouteTests(unittest.TestCase):
             "products": product_query,
         }.get
         return cart_query, option_query, product_query
+
+    def configure_cart_page_queries(self, cart_data, product_data, option_data):
+        cart_query = Mock()
+        cart_query.select.return_value = cart_query
+        cart_query.eq.return_value = cart_query
+        cart_query.execute.return_value = SimpleNamespace(data=cart_data)
+
+        product_query = Mock()
+        product_query.select.return_value = product_query
+        product_query.in_.return_value = product_query
+        product_query.execute.return_value = SimpleNamespace(data=product_data)
+
+        option_query = Mock()
+        option_query.select.return_value = option_query
+        option_query.in_.return_value = option_query
+        option_query.execute.return_value = SimpleNamespace(data=option_data)
+
+        self.supabase.table.side_effect = {
+            "carts": cart_query,
+            "products": product_query,
+            "product_options": option_query,
+        }.get
+        return cart_query, product_query, option_query
+
+    def configure_cart_delete_query(self, owned_data, deleted_data=None):
+        cart_query = Mock()
+        cart_query.select.return_value = cart_query
+        cart_query.eq.return_value = cart_query
+        cart_query.limit.return_value = cart_query
+        cart_query.delete.return_value = cart_query
+        cart_query.execute.side_effect = [
+            SimpleNamespace(data=owned_data),
+            SimpleNamespace(data=deleted_data or [{"id": "cart-1"}]),
+        ]
+        self.supabase.table.return_value = cart_query
+        return cart_query
 
     def log_in_test_user(self):
         with self.client.session_transaction() as state:
@@ -540,6 +577,88 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"success": True, "subtotal": 25500})
         cart_query.update.assert_called_once_with({"quantity": 3})
+
+    def test_cart_page_shows_empty_state_and_delete_confirmation_modal(self):
+        self.log_in_test_user()
+        self.configure_cart_page_queries([], [], [])
+
+        response = self.client.get("/cart")
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("장바구니가 비어 있습니다", html)
+        self.assertIn("쇼핑 계속하기", html)
+        self.assertIn("이 상품을 장바구니에서 삭제하시겠습니까?", html)
+        self.assertIn('id="deleteCartItemModal"', html)
+
+    def test_cart_page_renders_owned_items_with_delete_controls(self):
+        self.log_in_test_user()
+        cart_query, product_query, option_query = self.configure_cart_page_queries(
+            [{
+                "id": "cart-1",
+                "product_id": "product-1",
+                "option_id": "option-1",
+                "quantity": 2,
+            }],
+            [{
+                "id": "product-1",
+                "name": "테스트 상품",
+                "price": 10000,
+                "sale_price": 8000,
+                "thumbnail_url": "https://example.com/product.jpg",
+            }],
+            [{
+                "id": "option-1",
+                "color": "블랙",
+                "size": "M",
+                "additional_price": 500,
+            }],
+        )
+
+        response = self.client.get("/cart")
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("테스트 상품", html)
+        self.assertIn("블랙 / M · 수량 2개", html)
+        self.assertIn("17,000원", html)
+        self.assertIn('data-cart-id="cart-1"', html)
+        self.assertIn('method: "DELETE"', html)
+        cart_query.eq.assert_called_once_with("profile_id", "user-1")
+        product_query.in_.assert_called_once_with("id", ["product-1"])
+        option_query.in_.assert_called_once_with("id", ["option-1"])
+
+    def test_cart_delete_only_deletes_the_current_users_item(self):
+        self.log_in_test_user()
+        cart_query = self.configure_cart_delete_query([{"id": "cart-1"}])
+
+        response = self.client.delete("/cart/cart-1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"success": True})
+        self.assertEqual(
+            cart_query.eq.call_args_list,
+            [
+                unittest.mock.call("id", "cart-1"),
+                unittest.mock.call("profile_id", "user-1"),
+                unittest.mock.call("id", "cart-1"),
+                unittest.mock.call("profile_id", "user-1"),
+            ],
+        )
+        cart_query.delete.assert_called_once_with()
+
+    def test_cart_delete_rejects_another_users_item_without_deleting(self):
+        self.log_in_test_user()
+        cart_query = self.configure_cart_delete_query([])
+
+        response = self.client.delete("/cart/cart-other")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "장바구니 상품을 찾을 수 없습니다."},
+        )
+        cart_query.delete.assert_not_called()
 
 
 if __name__ == "__main__":

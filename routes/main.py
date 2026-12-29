@@ -522,3 +522,148 @@ def update_cart_item(cart_id):
         return jsonify(success=False, message="장바구니 수량을 변경하지 못했습니다."), 503
 
     return jsonify(success=True, subtotal=subtotal)
+
+
+@main.get("/cart")
+def cart():
+    """로그인 사용자의 장바구니를 표시합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    try:
+        cart_response = (
+            g.supabase.table("carts")
+            .select("id,product_id,option_id,quantity")
+            .eq("profile_id", user_id)
+            .execute()
+        )
+        cart_items = cart_response.data
+        if not cart_items:
+            return render_template(
+                "cart.html",
+                items=[],
+                total_display="0원",
+                unavailable=False,
+            )
+
+        product_ids = sorted({item["product_id"] for item in cart_items})
+        option_ids = sorted({item["option_id"] for item in cart_items})
+        products_response = (
+            g.supabase.table("products")
+            .select("id,name,price,sale_price,thumbnail_url")
+            .in_("id", product_ids)
+            .execute()
+        )
+        options_response = (
+            g.supabase.table("product_options")
+            .select("id,color,size,additional_price")
+            .in_("id", option_ids)
+            .execute()
+        )
+        products = {item["id"]: item for item in products_response.data}
+        options = {item["id"]: item for item in options_response.data}
+
+        items = []
+        total = 0
+        for cart_item in cart_items:
+            product = products.get(cart_item["product_id"])
+            option = options.get(cart_item["option_id"])
+            if product is None or option is None:
+                raise ValueError("장바구니 상품 정보를 찾을 수 없습니다.")
+            base_price = (
+                product["price"]
+                if product.get("sale_price") is None
+                else product["sale_price"]
+            )
+            unit_price = int(base_price) + int(option.get("additional_price") or 0)
+            quantity = int(cart_item["quantity"])
+            subtotal = unit_price * quantity
+            total += subtotal
+            items.append(
+                {
+                    "id": cart_item["id"],
+                    "name": product["name"],
+                    "image": product.get("thumbnail_url"),
+                    "color": option["color"],
+                    "size": option["size"],
+                    "quantity": quantity,
+                    "unit_price_display": "{:,}원".format(unit_price),
+                    "subtotal": subtotal,
+                    "subtotal_display": "{:,}원".format(subtotal),
+                }
+            )
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 장바구니 조회 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return render_template(
+            "cart.html",
+            items=[],
+            total_display="0원",
+            unavailable=True,
+        ), 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "장바구니 조회에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return render_template(
+            "cart.html",
+            items=[],
+            total_display="0원",
+            unavailable=True,
+        ), 503
+
+    return render_template(
+        "cart.html",
+        items=items,
+        total_display="{:,}원".format(total),
+        unavailable=False,
+    )
+
+
+@main.delete("/cart/<cart_id>")
+def delete_cart_item(cart_id):
+    """본인 소유의 장바구니 상품 하나를 삭제합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    try:
+        cart_response = (
+            g.supabase.table("carts")
+            .select("id")
+            .eq("id", cart_id)
+            .eq("profile_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not cart_response.data:
+            return jsonify(success=False, message="장바구니 상품을 찾을 수 없습니다."), 404
+
+        delete_response = (
+            g.supabase.table("carts")
+            .delete()
+            .eq("id", cart_id)
+            .eq("profile_id", user_id)
+            .select("id")
+            .execute()
+        )
+        if not delete_response.data:
+            return jsonify(success=False, message="장바구니 상품을 찾을 수 없습니다."), 404
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 장바구니 삭제 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return jsonify(success=False, message="장바구니 상품을 삭제하지 못했습니다."), 503
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "장바구니 삭제에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return jsonify(success=False, message="장바구니 상품을 삭제하지 못했습니다."), 503
+
+    return jsonify(success=True)

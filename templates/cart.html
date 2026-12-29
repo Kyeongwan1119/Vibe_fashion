@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+
+{% block title %}장바구니 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-end gap-3 mb-4">
+    <div>
+      <p class="text-uppercase text-body-secondary small fw-semibold mb-2">Your selection</p>
+      <h1 class="h2 fw-bold mb-0">장바구니</h1>
+    </div>
+    <a class="btn btn-outline-dark" href="{{ url_for('main.home') }}#collection">쇼핑 계속하기</a>
+  </div>
+
+  {% if unavailable %}
+  <div class="alert alert-danger" role="alert">
+    장바구니 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
+  </div>
+  {% else %}
+  <div id="cart-empty" class="text-center py-5{% if items %} d-none{% endif %}" role="status">
+    <p class="h5 mb-3">장바구니가 비어 있습니다</p>
+    <a class="btn btn-dark" href="{{ url_for('main.home') }}#collection">쇼핑 계속하기</a>
+  </div>
+
+  <div id="cart-items"{% if not items %} class="d-none"{% endif %}>
+    {% for item in items %}
+    <article class="card border-0 shadow-sm mb-3" data-cart-item data-subtotal="{{ item.subtotal }}">
+      <div class="card-body">
+        <div class="row align-items-center g-3">
+          <div class="col-4 col-sm-3 col-md-2">
+            {% if item.image %}
+            <img class="img-fluid rounded" src="{{ item.image }}" alt="{{ item.name }} 상품 이미지">
+            {% else %}
+            <div class="ratio ratio-1x1 rounded bg-body-secondary d-flex align-items-center justify-content-center text-body-secondary" role="img" aria-label="상품 이미지 없음">
+              <span class="small">이미지 없음</span>
+            </div>
+            {% endif %}
+          </div>
+          <div class="col">
+            <h2 class="h6 fw-bold mb-2">{{ item.name }}</h2>
+            <p class="text-body-secondary small mb-1">{{ item.color }} / {{ item.size }} · 수량 {{ item.quantity }}개</p>
+            <p class="small mb-0">개당 {{ item.unit_price_display }}</p>
+          </div>
+          <div class="col-auto text-end">
+            <p class="fw-bold mb-2">{{ item.subtotal_display }}</p>
+            <button
+              class="btn btn-sm btn-outline-secondary"
+              type="button"
+              data-delete-cart-item
+              data-cart-id="{{ item.id }}"
+              data-bs-toggle="modal"
+              data-bs-target="#deleteCartItemModal">
+              삭제
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+
+  <div id="cart-summary" class="card border-0 shadow-sm{% if not items %} d-none{% endif %}">
+    <div class="card-body d-flex justify-content-between align-items-center">
+      <span class="fw-semibold">상품 합계</span>
+      <span id="cart-total" class="h5 fw-bold mb-0">{{ total_display }}</span>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<div class="modal fade" id="deleteCartItemModal" tabindex="-1" aria-labelledby="deleteCartItemModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title fs-5" id="deleteCartItemModalLabel">장바구니 상품 삭제</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-0">이 상품을 장바구니에서 삭제하시겠습니까?</p>
+        <div id="cart-delete-error" class="alert alert-danger d-none mt-3 mb-0" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">취소</button>
+        <button type="button" class="btn btn-danger" id="confirm-cart-delete">삭제</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  (() => {
+    const itemList = document.getElementById("cart-items");
+    const summary = document.getElementById("cart-summary");
+    const emptyState = document.getElementById("cart-empty");
+    const total = document.getElementById("cart-total");
+    const modalElement = document.getElementById("deleteCartItemModal");
+    const confirmButton = document.getElementById("confirm-cart-delete");
+    const errorMessage = document.getElementById("cart-delete-error");
+    if (!itemList || !summary || !emptyState || !total || !modalElement || !confirmButton) {
+      return;
+    }
+
+    let selectedItem = null;
+    document.querySelectorAll("[data-delete-cart-item]").forEach((button) => {
+      button.addEventListener("click", () => {
+        selectedItem = button.closest("[data-cart-item]");
+        errorMessage.textContent = "";
+        errorMessage.classList.add("d-none");
+      });
+    });
+
+    confirmButton.addEventListener("click", async () => {
+      if (!selectedItem) {
+        return;
+      }
+
+      confirmButton.disabled = true;
+      errorMessage.textContent = "";
+      errorMessage.classList.add("d-none");
+      try {
+        const cartId = selectedItem.querySelector("[data-cart-id]").dataset.cartId;
+        const response = await fetch(
+          `/cart/${encodeURIComponent(cartId)}`,
+          { method: "DELETE", headers: { Accept: "application/json" } }
+        );
+        let result = null;
+        try {
+          result = await response.json();
+        } catch {
+          result = null;
+        }
+        if (!response.ok || !result || !result.success) {
+          errorMessage.textContent =
+            (result && result.message) || "장바구니 상품을 삭제하지 못했습니다.";
+          errorMessage.classList.remove("d-none");
+          return;
+        }
+
+        selectedItem.remove();
+        selectedItem = null;
+        const remainingItems = [...itemList.querySelectorAll("[data-cart-item]")];
+        if (remainingItems.length === 0) {
+          itemList.classList.add("d-none");
+          summary.classList.add("d-none");
+          emptyState.classList.remove("d-none");
+        } else {
+          const subtotal = remainingItems.reduce(
+            (sum, item) => sum + Number(item.dataset.subtotal),
+            0
+          );
+          total.textContent = `${subtotal.toLocaleString("ko-KR")}원`;
+        }
+        bootstrap.Modal.getOrCreateInstance(modalElement).hide();
+      } catch {
+        errorMessage.textContent = "서버와 통신하는 중 오류가 발생했습니다. 다시 시도해 주세요.";
+        errorMessage.classList.remove("d-none");
+      } finally {
+        confirmButton.disabled = false;
+      }
+    });
+  })();
+</script>
+{% endblock %}
