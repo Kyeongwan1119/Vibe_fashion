@@ -329,3 +329,101 @@ def add_to_cart(product_id):
 
     flash("장바구니에 담았습니다.", "success")
     return redirect(url_for("main.product_detail", product_id=product_id))
+
+
+@main.post("/cart/add")
+def add_cart_item():
+    """로그인 사용자의 장바구니에 상품 옵션과 수량을 추가합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="요청 정보를 확인해 주세요."), 400
+
+    option_id = data.get("option_id")
+    quantity = data.get("quantity")
+    if (
+        not isinstance(option_id, str)
+        or not option_id.strip()
+        or isinstance(quantity, bool)
+        or not isinstance(quantity, int)
+        or quantity < 1
+    ):
+        return jsonify(success=False, message="옵션과 수량을 확인해 주세요."), 400
+    option_id = option_id.strip()
+
+    try:
+        option_response = (
+            g.supabase.table("product_options")
+            .select("id,product_id,stock")
+            .eq("id", option_id)
+            .limit(1)
+            .execute()
+        )
+        if not option_response.data:
+            return jsonify(success=False, message="선택한 옵션을 찾을 수 없습니다."), 404
+
+        option = option_response.data[0]
+        product_id = option["product_id"]
+        stock = int(option["stock"])
+        if quantity > stock:
+            return (
+                jsonify(
+                    success=False,
+                    message="재고가 부족합니다(현재 {}개)".format(stock),
+                ),
+                400,
+            )
+
+        existing_response = (
+            g.supabase.table("carts")
+            .select("quantity")
+            .eq("profile_id", user_id)
+            .eq("option_id", option_id)
+            .limit(1)
+            .execute()
+        )
+        existing_quantity = (
+            int(existing_response.data[0]["quantity"])
+            if existing_response.data
+            else 0
+        )
+        total_quantity = existing_quantity + quantity
+        if total_quantity > stock:
+            return (
+                jsonify(
+                    success=False,
+                    message="재고가 부족합니다(현재 {}개)".format(stock),
+                ),
+                400,
+            )
+
+        (
+            g.supabase.table("carts")
+            .upsert(
+                {
+                    "profile_id": user_id,
+                    "product_id": product_id,
+                    "option_id": option_id,
+                    "quantity": total_quantity,
+                },
+                on_conflict="profile_id,option_id",
+            )
+            .execute()
+        )
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 장바구니 저장 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return jsonify(success=False, message="장바구니에 담지 못했습니다."), 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "장바구니 저장에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return jsonify(success=False, message="장바구니에 담지 못했습니다."), 503
+
+    return jsonify(success=True, message="장바구니에 담겼습니다")

@@ -4,20 +4,53 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
-from flask import Flask
+from flask import Flask, g, session
 from postgrest.exceptions import APIError
 
 from app_factory import create_app
 from routes import main
+from routes.auth import auth
 
 
 class ProductRouteTests(unittest.TestCase):
     def setUp(self):
         app = Flask(__name__, template_folder="../templates")
         app.register_blueprint(main)
+        app.register_blueprint(auth)
         app.config["TESTING"] = True
         app.config["SECRET_KEY"] = "test-secret"
+        self.supabase = Mock()
+
+        @app.before_request
+        def attach_authenticated_supabase_client():
+            if session.get("user_id"):
+                g.supabase = self.supabase
+
         self.client = app.test_client()
+
+    def configure_cart_queries(self, option_data, existing_cart_data):
+        option_query = Mock()
+        option_query.select.return_value = option_query
+        option_query.eq.return_value = option_query
+        option_query.limit.return_value = option_query
+        option_query.execute.return_value = SimpleNamespace(data=option_data)
+
+        cart_query = Mock()
+        cart_query.select.return_value = cart_query
+        cart_query.eq.return_value = cart_query
+        cart_query.limit.return_value = cart_query
+        cart_query.upsert.return_value = cart_query
+        cart_query.execute.return_value = SimpleNamespace(data=existing_cart_data)
+
+        self.supabase.table.side_effect = {
+            "product_options": option_query,
+            "carts": cart_query,
+        }.get
+        return option_query, cart_query
+
+    def log_in_test_user(self):
+        with self.client.session_transaction() as state:
+            state["user_id"] = "user-1"
 
     @staticmethod
     def make_supabase_client(products):
@@ -336,6 +369,82 @@ class ProductRouteTests(unittest.TestCase):
                     "additional_price": 2500,
                 },
             ],
+        )
+
+    def test_cart_add_redirects_unauthenticated_user_to_login(self):
+        response = self.client.post(
+            "/cart/add",
+            json={"option_id": "option-1", "quantity": 1},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/auth/login?error=login_required")
+        self.supabase.table.assert_not_called()
+
+    def test_cart_add_rejects_quantity_above_stock_without_writing(self):
+        self.log_in_test_user()
+        _, cart_query = self.configure_cart_queries(
+            [{"id": "option-1", "product_id": "product-1", "stock": 2}],
+            [],
+        )
+
+        response = self.client.post(
+            "/cart/add",
+            json={"option_id": "option-1", "quantity": 3},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 2개)"},
+        )
+        self.assertEqual(self.supabase.table.call_args_list, [unittest.mock.call("product_options")])
+        cart_query.upsert.assert_not_called()
+
+    def test_cart_add_rejects_cumulative_quantity_above_stock_without_writing(self):
+        self.log_in_test_user()
+        _, cart_query = self.configure_cart_queries(
+            [{"id": "option-1", "product_id": "product-1", "stock": 4}],
+            [{"quantity": 3}],
+        )
+
+        response = self.client.post(
+            "/cart/add",
+            json={"option_id": "option-1", "quantity": 2},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 4개)"},
+        )
+        cart_query.upsert.assert_not_called()
+
+    def test_cart_add_accumulates_quantity_and_uses_option_product_id(self):
+        self.log_in_test_user()
+        _, cart_query = self.configure_cart_queries(
+            [{"id": "option-1", "product_id": "product-from-option", "stock": 5}],
+            [{"quantity": 2}],
+        )
+
+        response = self.client.post(
+            "/cart/add",
+            json={"option_id": "option-1", "quantity": 3},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {"success": True, "message": "장바구니에 담겼습니다"},
+        )
+        cart_query.upsert.assert_called_once_with(
+            {
+                "profile_id": "user-1",
+                "product_id": "product-from-option",
+                "option_id": "option-1",
+                "quantity": 5,
+            },
+            on_conflict="profile_id,option_id",
         )
 
 
