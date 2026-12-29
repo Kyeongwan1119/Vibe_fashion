@@ -48,6 +48,38 @@ class ProductRouteTests(unittest.TestCase):
         }.get
         return option_query, cart_query
 
+    def configure_cart_update_queries(
+        self, cart_data, option_data, product_data, updated_cart_data=None
+    ):
+        cart_query = Mock()
+        cart_query.select.return_value = cart_query
+        cart_query.eq.return_value = cart_query
+        cart_query.limit.return_value = cart_query
+        cart_query.update.return_value = cart_query
+        cart_query.execute.side_effect = [
+            SimpleNamespace(data=cart_data),
+            SimpleNamespace(data=updated_cart_data or [{"id": "cart-1"}]),
+        ]
+
+        option_query = Mock()
+        option_query.select.return_value = option_query
+        option_query.eq.return_value = option_query
+        option_query.limit.return_value = option_query
+        option_query.execute.return_value = SimpleNamespace(data=option_data)
+
+        product_query = Mock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value = SimpleNamespace(data=product_data)
+
+        self.supabase.table.side_effect = {
+            "carts": cart_query,
+            "product_options": option_query,
+            "products": product_query,
+        }.get
+        return cart_query, option_query, product_query
+
     def log_in_test_user(self):
         with self.client.session_transaction() as state:
             state["user_id"] = "user-1"
@@ -446,6 +478,68 @@ class ProductRouteTests(unittest.TestCase):
             },
             on_conflict="profile_id,option_id",
         )
+
+    def test_cart_update_rejects_quantity_below_one_without_database_access(self):
+        self.log_in_test_user()
+
+        response = self.client.patch("/cart/cart-1", json={"quantity": 0})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "수량은 1개 이상이어야 합니다."},
+        )
+        self.supabase.table.assert_not_called()
+
+    def test_cart_update_does_not_expose_another_users_cart_item(self):
+        self.log_in_test_user()
+        cart_query, _, _ = self.configure_cart_update_queries(
+            [], [], [],
+        )
+
+        response = self.client.patch("/cart/cart-other", json={"quantity": 1})
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "장바구니 상품을 찾을 수 없습니다."},
+        )
+        self.assertEqual(
+            cart_query.eq.call_args_list[:2],
+            [unittest.mock.call("id", "cart-other"), unittest.mock.call("profile_id", "user-1")],
+        )
+        cart_query.update.assert_not_called()
+
+    def test_cart_update_rejects_quantity_above_stock_without_updating(self):
+        self.log_in_test_user()
+        cart_query, _, _ = self.configure_cart_update_queries(
+            [{"id": "cart-1", "product_id": "product-1", "option_id": "option-1"}],
+            [{"stock": 2, "additional_price": 0}],
+            [],
+        )
+
+        response = self.client.patch("/cart/cart-1", json={"quantity": 3})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.get_json(),
+            {"success": False, "message": "재고가 부족합니다(현재 2개)"},
+        )
+        cart_query.update.assert_not_called()
+
+    def test_cart_update_changes_quantity_and_returns_sale_price_subtotal(self):
+        self.log_in_test_user()
+        cart_query, _, _ = self.configure_cart_update_queries(
+            [{"id": "cart-1", "product_id": "product-1", "option_id": "option-1"}],
+            [{"stock": 5, "additional_price": 500}],
+            [{"price": 10000, "sale_price": 8000}],
+        )
+
+        response = self.client.patch("/cart/cart-1", json={"quantity": 3})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"success": True, "subtotal": 25500})
+        cart_query.update.assert_called_once_with({"quantity": 3})
 
 
 if __name__ == "__main__":

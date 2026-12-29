@@ -427,3 +427,98 @@ def add_cart_item():
         return jsonify(success=False, message="장바구니에 담지 못했습니다."), 503
 
     return jsonify(success=True, message="장바구니에 담겼습니다")
+
+
+@main.patch("/cart/<cart_id>")
+def update_cart_item(cart_id):
+    """본인 장바구니 상품의 수량을 변경하고 변경된 소계를 반환합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="요청 정보를 확인해 주세요."), 400
+
+    quantity = data.get("quantity")
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+        return jsonify(success=False, message="수량은 1개 이상이어야 합니다."), 400
+
+    try:
+        cart_response = (
+            g.supabase.table("carts")
+            .select("id,product_id,option_id")
+            .eq("id", cart_id)
+            .eq("profile_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not cart_response.data:
+            return jsonify(success=False, message="장바구니 상품을 찾을 수 없습니다."), 404
+
+        cart_item = cart_response.data[0]
+        option_response = (
+            g.supabase.table("product_options")
+            .select("stock,additional_price")
+            .eq("id", cart_item["option_id"])
+            .eq("product_id", cart_item["product_id"])
+            .limit(1)
+            .execute()
+        )
+        if not option_response.data:
+            return jsonify(success=False, message="상품 옵션을 찾을 수 없습니다."), 404
+
+        option = option_response.data[0]
+        stock = int(option["stock"])
+        if quantity > stock:
+            return (
+                jsonify(
+                    success=False,
+                    message="재고가 부족합니다(현재 {}개)".format(stock),
+                ),
+                400,
+            )
+
+        product_response = (
+            g.supabase.table("products")
+            .select("price,sale_price")
+            .eq("id", cart_item["product_id"])
+            .limit(1)
+            .execute()
+        )
+        if not product_response.data:
+            return jsonify(success=False, message="상품을 찾을 수 없습니다."), 404
+
+        product = product_response.data[0]
+        unit_price = (
+            product["price"]
+            if product.get("sale_price") is None
+            else product["sale_price"]
+        )
+        subtotal = quantity * (
+            int(unit_price) + int(option.get("additional_price") or 0)
+        )
+        update_response = (
+            g.supabase.table("carts")
+            .update({"quantity": quantity})
+            .eq("id", cart_id)
+            .eq("profile_id", user_id)
+            .select("id")
+            .execute()
+        )
+        if not update_response.data:
+            return jsonify(success=False, message="장바구니 상품을 찾을 수 없습니다."), 404
+    except APIError as error:
+        current_app.logger.error(
+            "Supabase 장바구니 수량 변경 API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return jsonify(success=False, message="장바구니 수량을 변경하지 못했습니다."), 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "장바구니 수량 변경에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return jsonify(success=False, message="장바구니 수량을 변경하지 못했습니다."), 503
+
+    return jsonify(success=True, subtotal=subtotal)
