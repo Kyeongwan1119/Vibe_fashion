@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}관리자 대시보드 | VIBE-FASHION{% endblock %}
+{% block content %}
+<div class="container-fluid py-4 py-lg-5">
+  <div class="row g-4">
+    <aside class="col-12 col-md-3 col-xl-2">
+      <h1 class="h5 mb-3">관리자 메뉴</h1>
+      <nav class="list-group" aria-label="관리자 메뉴">
+        <a class="list-group-item list-group-item-action active" href="{{ url_for('admin') }}" aria-current="page">대시보드</a>
+        <a class="list-group-item list-group-item-action disabled d-flex justify-content-between align-items-center" href="#" aria-disabled="true" tabindex="-1">
+          상품관리 <span class="badge text-bg-secondary">준비 중</span>
+        </a>
+        <a class="list-group-item list-group-item-action disabled d-flex justify-content-between align-items-center" href="#" aria-disabled="true" tabindex="-1">
+          주문관리 <span class="badge text-bg-secondary">준비 중</span>
+        </a>
+        <a class="list-group-item list-group-item-action disabled d-flex justify-content-between align-items-center" href="#" aria-disabled="true" tabindex="-1">
+          환불관리 <span class="badge text-bg-secondary">준비 중</span>
+        </a>
+      </nav>
+    </aside>
+
+    <section class="col-12 col-md-9 col-xl-10" aria-labelledby="dashboard-title">
+      <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
+        <div>
+          <p class="text-body-secondary mb-1">VIBE-FASHION ADMIN</p>
+          <h2 class="h3 mb-0" id="dashboard-title">대시보드</h2>
+        </div>
+        <p class="small text-body-secondary mb-0">오늘 통계는 한국 시간 기준입니다.</p>
+      </div>
+      <p class="alert alert-info" role="note">
+        현재 관리자 계정의 데이터 접근 권한 범위에서만 집계합니다. 일부 통계는 전체 데이터와 다를 수 있습니다.
+      </p>
+
+      <div class="row g-3 mb-5">
+        <div class="col-12 col-sm-6 col-xl-3">
+          <article class="card h-100 shadow-sm">
+            <div class="card-body">
+              <h3 class="h6 text-body-secondary">오늘 신규 주문 수</h3>
+              <p class="display-6 fw-semibold mb-0">{{ "{:,}".format(today_order_count) }}<span class="fs-6 ms-1">건</span></p>
+            </div>
+          </article>
+        </div>
+        <div class="col-12 col-sm-6 col-xl-3">
+          <article class="card h-100 shadow-sm">
+            <div class="card-body">
+              <h3 class="h6 text-body-secondary">오늘 매출</h3>
+              <p class="display-6 fw-semibold mb-0">{{ today_revenue_display }}</p>
+            </div>
+          </article>
+        </div>
+        <div class="col-12 col-sm-6 col-xl-3">
+          <article class="card h-100 shadow-sm">
+            <div class="card-body">
+              <h3 class="h6 text-body-secondary">처리 대기 환불</h3>
+              <p class="display-6 fw-semibold mb-0">{{ "{:,}".format(pending_refund_count) }}<span class="fs-6 ms-1">건</span></p>
+            </div>
+          </article>
+        </div>
+        <div class="col-12 col-sm-6 col-xl-3">
+          <article class="card h-100 shadow-sm">
+            <div class="card-body">
+              <h3 class="h6 text-body-secondary">전체 회원 수</h3>
+              <p class="display-6 fw-semibold mb-0">{{ "{:,}".format(member_count) }}<span class="fs-6 ms-1">명</span></p>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <section aria-labelledby="recent-orders-title">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <h3 class="h5 mb-0" id="recent-orders-title">최근 주문</h3>
+          <span class="small text-body-secondary">최근 5건</span>
+        </div>
+        <div class="card shadow-sm">
+          <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th scope="col">주문번호</th>
+                  <th scope="col">고객이메일</th>
+                  <th scope="col" class="text-end">금액</th>
+                  <th scope="col">상태</th>
+                  <th scope="col">주문시각</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for order in recent_orders %}
+                <tr>
+                  <td class="text-nowrap">{{ order.order_number }}</td>
+                  <td>{{ order.customer_email }}</td>
+                  <td class="text-end text-nowrap">{{ order.total_display }}</td>
+                  <td><span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span></td>
+                  <td class="text-nowrap"><time datetime="{{ order.created_at_iso }}">{{ order.created_at }}</time></td>
+                </tr>
+                {% else %}
+                <tr>
+                  <td class="text-center text-body-secondary py-4" colspan="5">표시할 주문이 없습니다.</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </section>
+  </div>
+</div>
+{% endblock %}
