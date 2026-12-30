@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block title %}결제 실패 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="alert alert-danger mx-auto" role="alert" style="max-width: 720px;">
+    <h1 class="h4 fw-bold">결제를 완료하지 못했습니다.</h1>
+    <p class="mb-0">{{ message }}</p>
+  </div>
+  <div class="text-center">
+    <a class="btn btn-outline-dark" href="{{ url_for('main.home') }}">쇼핑몰로 이동</a>
+  </div>
+</section>
+{% endblock %}

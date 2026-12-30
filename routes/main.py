@@ -1806,18 +1806,247 @@ def confirm_order(order_id):
 
 
 @main.get("/order/payment/fail")
+@main.get("/payment/fail")
 def payment_failure():
     """토스페이먼츠 결제 실패 또는 취소 결과를 사용자에게 알립니다."""
     error_code = request.args.get("code", "")
-    if error_code == "PAY_PROCESS_CANCELED":
-        message = "결제가 취소되었습니다. 주문은 결제 대기 상태로 유지됩니다."
-    else:
-        message = "결제에 실패했습니다. 결제 정보를 확인한 뒤 다시 시도해 주세요."
-    return _render_order_confirmation_error(
-        request.args.get("orderId", ""),
-        message,
-        400,
+    message = request.args.get("message", "").strip()[:500]
+    if not message:
+        if error_code == "PAY_PROCESS_CANCELED":
+            message = "결제가 취소되었습니다. 주문은 결제 대기 상태로 유지됩니다."
+        else:
+            message = "결제에 실패했습니다. 결제 정보를 확인한 뒤 다시 시도해 주세요."
+    return render_template(
+        "payment_failure.html",
+        message=message,
     )
+
+
+def _toss_payment_is_fully_cancelled(payment_data, payment_key, order_id, amount):
+    if not isinstance(payment_data, dict):
+        return False
+    try:
+        total_amount = Decimal(str(payment_data.get("totalAmount")))
+        balance_amount = Decimal(str(payment_data.get("balanceAmount")))
+        canceled_amount = sum(
+            Decimal(str(cancel.get("cancelAmount")))
+            for cancel in payment_data.get("cancels", [])
+            if isinstance(cancel, dict) and cancel.get("cancelStatus") == "DONE"
+        )
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    cancels = payment_data.get("cancels")
+    return (
+        payment_data.get("status") == "CANCELED"
+        and payment_data.get("paymentKey") == payment_key
+        and payment_data.get("orderId") == order_id
+        and total_amount == amount
+        and balance_amount == 0
+        and isinstance(cancels, list)
+        and canceled_amount == amount
+        and all(
+            isinstance(cancel, dict) and cancel.get("cancelStatus") == "DONE"
+            for cancel in cancels
+        )
+    )
+
+
+@main.post("/payment/cancel/<order_id>")
+def cancel_payment(order_id):
+    """본인 결제 주문을 토스에서 전체 취소하고 서버 RPC로 반영합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    csrf_token = session.get("csrf_token", "")
+    supplied_token = request.form.get("csrf_token", "")
+    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+        return render_template(
+            "payment_cancel_error.html",
+            message="요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.",
+            recovery_required=False,
+        ), 400
+
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .select("id,profile_id,status,total_amount,payment_key")
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not order_response.data:
+            return render_template(
+                "payment_cancel_error.html",
+                message="본인 소유의 주문을 찾을 수 없습니다.",
+                recovery_required=False,
+            ), 404
+        order = order_response.data[0]
+        if order.get("profile_id") != user_id:
+            return render_template(
+                "payment_cancel_error.html",
+                message="본인 소유의 주문을 찾을 수 없습니다.",
+                recovery_required=False,
+            ), 404
+        if order.get("status") != "paid":
+            return render_template(
+                "payment_cancel_error.html",
+                message="결제 완료 상태의 주문만 전체 취소할 수 있습니다.",
+                recovery_required=False,
+            ), 409
+
+        payment_key = order.get("payment_key")
+        try:
+            order_amount = Decimal(str(order.get("total_amount")))
+        except (InvalidOperation, TypeError, ValueError):
+            order_amount = Decimal("0")
+        if (
+            not isinstance(payment_key, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", payment_key)
+            or not order_amount.is_finite()
+            or order_amount <= 0
+            or order_amount != order_amount.to_integral_value()
+        ):
+            return render_template(
+                "payment_cancel_error.html",
+                message="결제 취소에 필요한 주문 정보를 확인할 수 없습니다.",
+                recovery_required=False,
+            ), 409
+
+        supabase_url = os.getenv("SUPABASE_URL")
+        service_key = os.getenv("SUPABASE_SECRET_KEY")
+        secret_key = current_app.config.get("TOSSPAYMENTS_SECRET_KEY")
+        if not supabase_url or not service_key or not secret_key:
+            current_app.logger.error("결제 취소에 필요한 서버 설정이 없습니다.")
+            return render_template(
+                "payment_cancel_error.html",
+                message="결제 취소 서비스를 사용할 수 없습니다. 고객센터에 문의해 주세요.",
+                recovery_required=False,
+            ), 503
+        service_client = create_client(supabase_url, service_key)
+        authorization = "Basic {}".format(
+            base64.b64encode("{}:".format(secret_key).encode("utf-8")).decode(
+                "ascii"
+            )
+        )
+
+        try:
+            toss_response = requests.post(
+                "https://api.tosspayments.com/v1/payments/{}/cancel".format(
+                    payment_key
+                ),
+                headers={
+                    "Authorization": authorization,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "payment-cancel-{}".format(order_id),
+                },
+                json={"cancelReason": "주문 전체 취소 요청"},
+                timeout=10,
+            )
+        except requests.RequestException as error:
+            current_app.logger.error(
+                "토스페이먼츠 결제 취소 결과를 확인하지 못했습니다 (%s).",
+                type(error).__name__,
+            )
+            _record_payment_recovery(
+                service_client, order_id, user_id, "cancellation_result_unknown"
+            )
+            return render_template(
+                "payment_cancel_error.html",
+                message="토스 결제 취소 결과를 확인하지 못했습니다. 결제 상태 확인과 복구가 필요하므로 다시 취소를 요청하지 말고 고객센터에 문의해 주세요.",
+                recovery_required=True,
+            ), 503
+
+        if toss_response.status_code != 200:
+            current_app.logger.error(
+                "토스페이먼츠 결제 취소 요청이 실패했습니다 (HTTP %s).",
+                toss_response.status_code,
+            )
+            _record_payment_recovery(
+                service_client, order_id, user_id, "cancellation_api_error"
+            )
+            return render_template(
+                "payment_cancel_error.html",
+                message="토스 결제 취소 결과를 확인하지 못했습니다. 결제 상태 확인과 복구가 필요하므로 다시 취소를 요청하지 말고 고객센터에 문의해 주세요.",
+                recovery_required=True,
+            ), 503
+
+        try:
+            toss_payment = toss_response.json()
+        except (ValueError, AttributeError):
+            toss_payment = None
+        if not _toss_payment_is_fully_cancelled(
+            toss_payment, payment_key, order_id, order_amount
+        ):
+            current_app.logger.error(
+                "토스페이먼츠 결제 취소 응답이 전체 취소를 확인하지 못했습니다."
+            )
+            _record_payment_recovery(
+                service_client, order_id, user_id, "cancellation_result_unknown"
+            )
+            return render_template(
+                "payment_cancel_error.html",
+                message="토스 결제의 전체 취소 여부를 확인하지 못했습니다. 결제 상태 확인과 복구가 필요하므로 다시 취소를 요청하지 말고 고객센터에 문의해 주세요.",
+                recovery_required=True,
+            ), 503
+
+        try:
+            rpc_response = service_client.rpc(
+                "cancel_payment",
+                {
+                    "p_order_id": order_id,
+                    "p_profile_id": user_id,
+                    "p_payment_key": payment_key,
+                },
+            ).execute()
+        except (APIError, httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+            current_app.logger.error(
+                "토스 결제 취소 후 주문 취소 RPC에 실패했습니다 (%s).",
+                type(error).__name__,
+            )
+            _record_payment_recovery(
+                service_client, order_id, user_id, "cancellation_rpc_failed"
+            )
+            return render_template(
+                "payment_cancel_error.html",
+                message="토스 결제는 취소되었지만 주문 상태를 확인하지 못했습니다. 결제 상태 확인과 복구가 필요하므로 고객센터에 문의해 주세요.",
+                recovery_required=True,
+            ), 503
+
+        if rpc_response.data not in ("applied", "already_applied"):
+            current_app.logger.error(
+                "cancel_payment RPC가 유효하지 않은 결과를 반환했습니다."
+            )
+            _record_payment_recovery(
+                service_client, order_id, user_id, "cancellation_rpc_invalid_result"
+            )
+            return render_template(
+                "payment_cancel_error.html",
+                message="토스 결제는 취소되었지만 주문 상태를 확인하지 못했습니다. 결제 상태 확인과 복구가 필요하므로 고객센터에 문의해 주세요.",
+                recovery_required=True,
+            ), 503
+    except APIError as error:
+        current_app.logger.error(
+            "결제 취소 주문 조회 중 Supabase API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        return render_template(
+            "payment_cancel_error.html",
+            message="주문 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            recovery_required=False,
+        ), 503
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+        current_app.logger.error(
+            "결제 취소 처리에 실패했습니다 (%s).", type(error).__name__
+        )
+        return render_template(
+            "payment_cancel_error.html",
+            message="주문 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            recovery_required=False,
+        ), 503
+
+    return redirect(url_for("mypage", success="payment_canceled"))
 
 
 def _render_refund_error(

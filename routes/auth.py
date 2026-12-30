@@ -677,6 +677,7 @@ def mypage():
             "refund_requested": (
                 "환불이 신청되었습니다. 영업일 기준 3~5일 내 처리됩니다."
             ),
+            "payment_canceled": "결제가 전체 취소되었습니다.",
         }.get(request.args.get("success")),
     ))
     response.headers["Cache-Control"] = "no-store"

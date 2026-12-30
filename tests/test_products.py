@@ -1646,7 +1646,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn('data-order-id="order-1"', html)
         self.assertIn('data-order-name="주문 상품"', html)
         self.assertIn('data-success-url="/payment/success"', html)
-        self.assertIn('data-fail-url="/order/payment/fail"', html)
+        self.assertIn('data-fail-url="/payment/fail"', html)
         self.assertNotIn("test_sk_private", html)
 
     def test_payment_checkout_rejects_an_order_not_owned_by_the_user(self):
