@@ -574,6 +574,8 @@ def has_email_identity(user):
 
 @login_required
 def mypage():
+    if "csrf_token" not in session:
+        session["csrf_token"] = secrets.token_urlsafe(32)
     try:
         user = current_email_user()
         profile_result = (
@@ -628,6 +630,7 @@ def mypage():
             order.get("status"), ("secondary", order.get("status") or "상태 확인 중")
         )
         orders.append({
+            "id": order["id"],
             "order_number": order["order_number"],
             "created_at": order["created_at"],
             "total_display": "{:,}원".format(
@@ -658,7 +661,10 @@ def mypage():
         refunds=refunds,
         can_change_password=has_email_identity(user),
         error=PASSWORD_CHANGE_ERRORS.get(request.args.get("error")),
-        success="비밀번호가 변경되었습니다" if request.args.get("success") == "password_changed" else None,
+        success={
+            "password_changed": "비밀번호가 변경되었습니다",
+            "refund_requested": "환불 신청이 접수되었습니다.",
+        }.get(request.args.get("success")),
     ))
     response.headers["Cache-Control"] = "no-store"
     return response

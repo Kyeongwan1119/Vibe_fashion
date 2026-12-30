@@ -24,6 +24,15 @@ from supabase import create_client
 
 main = Blueprint("main", __name__)
 
+REFUND_CATEGORIES = {
+    "단순변심",
+    "상품불량",
+    "배송오류",
+    "사이즈불일치",
+    "기타",
+}
+
+
 @main.route("/")
 def home():
     """Supabase의 활성 추천 상품을 메인 페이지에 보여줍니다."""
@@ -1142,6 +1151,206 @@ def confirm_order(order_id):
         )
 
     return redirect(url_for("main.order_complete", order_id=order_id))
+
+
+def _render_refund_error(
+    order_id,
+    message,
+    status,
+    category="",
+    reason="",
+    retryable=False,
+):
+    return render_template(
+        "order_refund_error.html",
+        order_id=order_id,
+        message=message,
+        category=category,
+        reason=reason,
+        retryable=retryable,
+        csrf_token=session.get("csrf_token", ""),
+        refund_categories=sorted(REFUND_CATEGORIES),
+    ), status
+
+
+@main.post("/order/<order_id>/refund")
+def request_refund(order_id):
+    """본인 배송 완료 주문의 환불 신청을 접수하고 서버에서 원자적으로 확정합니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    csrf_token = session.get("csrf_token", "")
+    supplied_token = request.form.get("csrf_token", "")
+    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+        return _render_refund_error(
+            order_id, "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
+        )
+
+    category = request.form.get("category", "")
+    reason = request.form.get("reason", "").strip()
+    if category not in REFUND_CATEGORIES or not reason or len(reason) > 1000:
+        return _render_refund_error(
+            order_id,
+            "환불 사유를 확인해 주세요. 상세 사유는 1,000자 이내로 입력해야 합니다.",
+            400,
+            category,
+            reason,
+        )
+
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .select("id,profile_id,status")
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not order_response.data:
+            return _render_refund_error(
+                order_id, "본인 주문을 찾을 수 없습니다.", 404
+            )
+        order = order_response.data[0]
+        if order.get("profile_id") != user_id:
+            return _render_refund_error(
+                order_id, "본인 주문을 찾을 수 없습니다.", 404
+            )
+        if order.get("status") not in ("delivered", "refund_requested"):
+            return _render_refund_error(
+                order_id,
+                "배송 완료된 주문만 환불 신청할 수 있습니다.",
+                409,
+            )
+
+        def find_pending_refund():
+            return (
+                g.supabase.table("refunds")
+                .select("id,category,reason")
+                .eq("order_id", order_id)
+                .eq("profile_id", user_id)
+                .eq("status", "requested")
+                .limit(1)
+                .execute()
+            )
+
+        pending_response = find_pending_refund()
+        pending_refunds = pending_response.data or []
+        if pending_refunds:
+            pending_refund = pending_refunds[0]
+            if (
+                pending_refund.get("category") != category
+                or pending_refund.get("reason") != reason
+            ):
+                return _render_refund_error(
+                    order_id,
+                    "이 주문에는 이미 처리 중인 환불 신청이 있습니다.",
+                    409,
+                )
+        elif order.get("status") == "refund_requested":
+            return _render_refund_error(
+                order_id,
+                "처리 중인 환불 신청을 찾을 수 없습니다. 고객센터에 문의해 주세요.",
+                409,
+            )
+        else:
+            try:
+                g.supabase.table("refunds").insert(
+                    {
+                        "profile_id": user_id,
+                        "order_id": order_id,
+                        "category": category,
+                        "reason": reason,
+                    }
+                ).execute()
+            except APIError as error:
+                if error.code != "23505":
+                    raise
+                pending_response = find_pending_refund()
+                pending_refunds = pending_response.data or []
+                if (
+                    not pending_refunds
+                    or pending_refunds[0].get("category") != category
+                    or pending_refunds[0].get("reason") != reason
+                ):
+                    return _render_refund_error(
+                        order_id,
+                        "이 주문에는 이미 처리 중인 환불 신청이 있습니다.",
+                        409,
+                    )
+
+        supabase_url = os.getenv("SUPABASE_URL")
+        service_key = os.getenv("SUPABASE_SECRET_KEY")
+        if not supabase_url or not service_key:
+            current_app.logger.error("환불 처리에 필요한 서버 전용 Supabase 설정이 없습니다.")
+            return _render_refund_error(
+                order_id,
+                "환불 신청을 처리하지 못했습니다. 같은 내용으로 다시 시도해 주세요.",
+                503,
+                category,
+                reason,
+                retryable=True,
+            )
+
+        service_client = create_client(supabase_url, service_key)
+        rpc_response = service_client.rpc(
+            "process_order_refund",
+            {
+                "p_profile_id": user_id,
+                "p_order_id": order_id,
+                "p_category": category,
+                "p_reason": reason,
+            },
+        ).execute()
+        rpc_rows = rpc_response.data
+        if (
+            not isinstance(rpc_rows, list)
+            or len(rpc_rows) != 1
+            or not isinstance(rpc_rows[0], dict)
+            or not rpc_rows[0].get("refund_id")
+        ):
+            current_app.logger.error("환불 처리 RPC가 유효한 결과를 반환하지 않았습니다.")
+            return _render_refund_error(
+                order_id,
+                "환불 신청을 처리하지 못했습니다. 같은 내용으로 다시 시도해 주세요.",
+                503,
+                category,
+                reason,
+                retryable=True,
+            )
+    except APIError as error:
+        current_app.logger.error(
+            "환불 처리 중 Supabase API 오류 (코드: %s).",
+            error.code or "unknown",
+        )
+        if error.code in ("P0001", "P0002"):
+            return _render_refund_error(
+                order_id,
+                "주문 상태 또는 환불 신청 정보가 변경되어 처리하지 못했습니다.",
+                409,
+            )
+        return _render_refund_error(
+            order_id,
+            "환불 신청을 처리하지 못했습니다. 같은 내용으로 다시 시도해 주세요.",
+            503,
+            category,
+            reason,
+            retryable=True,
+        )
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, ArithmeticError) as error:
+        current_app.logger.error(
+            "환불 처리에 실패했습니다 (%s).", type(error).__name__
+        )
+        return _render_refund_error(
+            order_id,
+            "환불 신청을 처리하지 못했습니다. 같은 내용으로 다시 시도해 주세요.",
+            503,
+            category,
+            reason,
+            retryable=True,
+        )
+
+    return redirect(url_for("mypage", success="refund_requested"))
 
 
 @main.get("/order/complete/<order_id>")

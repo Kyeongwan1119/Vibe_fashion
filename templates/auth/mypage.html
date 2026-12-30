@@ -107,7 +107,26 @@
               <p class="mb-0">주문 상품 상세가 없습니다.</p>
               {% endif %}
               {% if order.status == "delivered" %}
-              <button class="btn btn-outline-warning btn-sm mt-3" type="button">환불 신청</button>
+              <form class="border rounded p-3 mt-3" method="post" action="{{ url_for('main.request_refund', order_id=order.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+                <h3 class="h6">환불 사유 입력</h3>
+                <div class="mb-3">
+                  <label class="form-label" for="refund-category-{{ loop.index }}">환불 사유</label>
+                  <select class="form-select" id="refund-category-{{ loop.index }}" name="category" required>
+                    <option value="" selected disabled>사유를 선택해 주세요</option>
+                    <option value="단순변심">단순변심</option>
+                    <option value="상품불량">상품불량</option>
+                    <option value="배송오류">배송오류</option>
+                    <option value="사이즈불일치">사이즈불일치</option>
+                    <option value="기타">기타</option>
+                  </select>
+                </div>
+                <div class="mb-3">
+                  <label class="form-label" for="refund-reason-{{ loop.index }}">상세 사유</label>
+                  <textarea class="form-control" id="refund-reason-{{ loop.index }}" name="reason" rows="3" maxlength="1000" required></textarea>
+                </div>
+                <button class="btn btn-outline-warning btn-sm" type="submit">환불 신청</button>
+              </form>
               {% endif %}
             </div>
           </div>

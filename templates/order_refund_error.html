@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}환불 신청 오류 | VIBE-FASHION{% endblock %}
+
+{% block content %}
+<section class="container py-5">
+  <div class="alert alert-danger mx-auto" role="alert" style="max-width: 720px;">
+    <h1 class="h4 fw-bold">환불 신청을 처리하지 못했습니다.</h1>
+    <p class="mb-0">{{ message }}</p>
+  </div>
+  {% if retryable %}
+  <section class="card border-0 shadow-sm mx-auto mb-4" style="max-width: 720px;" aria-labelledby="refund-retry-title">
+    <div class="card-body">
+      <h2 class="h5" id="refund-retry-title">같은 내용으로 다시 시도</h2>
+      <p class="small text-body-secondary">이미 접수된 신청이 있으면 새로 만들지 않고 해당 신청의 처리를 이어갑니다.</p>
+      <form method="post" action="{{ url_for('main.request_refund', order_id=order_id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="mb-3">
+          <label class="form-label" for="refund-category">환불 사유</label>
+          <select class="form-select" id="refund-category" name="category" required>
+            {% for option in refund_categories %}
+            <option value="{{ option }}" {% if option == category %}selected{% endif %}>{{ option }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="refund-reason">상세 사유</label>
+          <textarea class="form-control" id="refund-reason" name="reason" rows="3" maxlength="1000" required>{{ reason }}</textarea>
+        </div>
+        <button class="btn btn-dark" type="submit">다시 시도</button>
+      </form>
+    </div>
+  </section>
+  {% endif %}
+  <div class="text-center">
+    <a class="btn btn-outline-dark" href="{{ url_for('mypage') }}">마이페이지로 이동</a>
+  </div>
+</section>
+{% endblock %}
