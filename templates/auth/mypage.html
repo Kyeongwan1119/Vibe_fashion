@@ -106,27 +106,17 @@
               {% else %}
               <p class="mb-0">주문 상품 상세가 없습니다.</p>
               {% endif %}
-              {% if order.status == "delivered" %}
-              <form class="border rounded p-3 mt-3" method="post" action="{{ url_for('main.request_refund', order_id=order.id) }}">
-                <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
-                <h3 class="h6">환불 사유 입력</h3>
-                <div class="mb-3">
-                  <label class="form-label" for="refund-category-{{ loop.index }}">환불 사유</label>
-                  <select class="form-select" id="refund-category-{{ loop.index }}" name="category" required>
-                    <option value="" selected disabled>사유를 선택해 주세요</option>
-                    <option value="단순변심">단순변심</option>
-                    <option value="상품불량">상품불량</option>
-                    <option value="배송오류">배송오류</option>
-                    <option value="사이즈불일치">사이즈불일치</option>
-                    <option value="기타">기타</option>
-                  </select>
-                </div>
-                <div class="mb-3">
-                  <label class="form-label" for="refund-reason-{{ loop.index }}">상세 사유</label>
-                  <textarea class="form-control" id="refund-reason-{{ loop.index }}" name="reason" rows="3" maxlength="1000" required></textarea>
-                </div>
-                <button class="btn btn-outline-warning btn-sm" type="submit">환불 신청</button>
-              </form>
+              {% if order.status == "delivered" and order["items"] %}
+              <button
+                class="btn btn-outline-warning btn-sm mt-3"
+                type="button"
+                data-bs-toggle="modal"
+                data-bs-target="#refundModal"
+                data-refund-url="{{ url_for('main.request_refund', order_id=order.id) }}"
+                data-product-total="{{ order.refund_product_total }}"
+                data-shipping-fee="{{ order.refund_shipping_fee }}">
+                환불 신청
+              </button>
               {% endif %}
             </div>
           </div>
@@ -173,4 +163,71 @@
     </section>
   </div>
 </div>
+
+<div class="modal fade" id="refundModal" tabindex="-1" aria-labelledby="refundModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="refundModalLabel">환불 사유 입력</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+      </div>
+      <form id="refund-form" method="post">
+        <div class="modal-body">
+          <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+          <div class="mb-3">
+            <label class="form-label" for="refund-category">환불 사유</label>
+            <select class="form-select" id="refund-category" name="category" required>
+              <option value="" selected disabled>사유를 선택해 주세요</option>
+              <option value="단순변심">단순변심</option>
+              <option value="상품불량">상품불량</option>
+              <option value="배송오류">배송오류</option>
+              <option value="사이즈불일치">사이즈불일치</option>
+              <option value="기타">기타</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="refund-reason">상세 사유</label>
+            <textarea class="form-control" id="refund-reason" name="reason" rows="3" maxlength="1000" required></textarea>
+          </div>
+          <div class="alert alert-light border mb-0" role="status" aria-live="polite">
+            <div class="d-flex justify-content-between align-items-center">
+              <span>예상 환불 금액</span>
+              <strong id="refund-estimate">0원</strong>
+            </div>
+            <p class="form-text mb-0 mt-2">상품불량·배송오류를 선택하면 배송비가 포함됩니다.</p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">취소</button>
+          <button type="submit" class="btn btn-dark">신청하기</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+  const refundModal = document.getElementById("refundModal");
+  const refundForm = document.getElementById("refund-form");
+  const refundCategory = document.getElementById("refund-category");
+  const refundEstimate = document.getElementById("refund-estimate");
+  let refundProductTotal = 0;
+  let refundShippingFee = 0;
+
+  function updateRefundEstimate() {
+    const includesShipping = ["상품불량", "배송오류"].includes(refundCategory.value);
+    const amount = refundProductTotal + (includesShipping ? refundShippingFee : 0);
+    refundEstimate.textContent = `${new Intl.NumberFormat("ko-KR").format(amount)}원`;
+  }
+
+  refundModal.addEventListener("show.bs.modal", (event) => {
+    const trigger = event.relatedTarget;
+    refundForm.reset();
+    refundForm.action = trigger.dataset.refundUrl;
+    refundProductTotal = Number(trigger.dataset.productTotal);
+    refundShippingFee = Number(trigger.dataset.shippingFee);
+    updateRefundEstimate();
+  });
+  refundCategory.addEventListener("change", updateRefundEstimate);
+</script>
 {% endblock %}

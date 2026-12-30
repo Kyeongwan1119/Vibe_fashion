@@ -172,12 +172,12 @@ class AuthRouteTests(unittest.TestCase):
             {
                 "id": "order-new", "order_number": "20261230-NEW",
                 "created_at": "2026-12-30T00:00:00+00:00",
-                "total_amount": 25000, "status": "delivered",
+                "total_amount": 28000, "shipping_fee": 3000, "status": "delivered",
             },
             {
                 "id": "order-old", "order_number": "20261229-OLD",
                 "created_at": "2026-12-29T00:00:00+00:00",
-                "total_amount": 12000, "status": "shipped",
+                "total_amount": 12000, "shipping_fee": 3000, "status": "shipped",
             },
         ])
         items_query = Mock()
@@ -204,7 +204,7 @@ class AuthRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertLess(html.index("20261230-NEW"), html.index("20261229-OLD"))
         self.assertIn("2026-12-30T00:00:00+00:00", html)
-        self.assertIn("25,000원", html)
+        self.assertIn("28,000원", html)
         self.assertIn("12,000원", html)
         self.assertIn("text-bg-success", html)
         self.assertIn("text-bg-info", html)
@@ -212,6 +212,13 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIn("아이보리 / M · 2개", html)
         self.assertIn("개당 12,500원", html)
         self.assertEqual(html.count("환불 신청"), 1)
+        self.assertIn('data-bs-target="#refundModal"', html)
+        self.assertIn('data-product-total="25000"', html)
+        self.assertIn('data-shipping-fee="3000"', html)
+        self.assertIn('id="refund-estimate"', html)
+        self.assertIn('name="category"', html)
+        self.assertIn('name="reason"', html)
+        self.assertIn('refundCategory.addEventListener("change", updateRefundEstimate)', html)
         orders_query.eq.assert_called_once_with("profile_id", "user-1")
         orders_query.order.assert_called_once_with("created_at", desc=True)
         items_query.in_.assert_called_once_with("order_id", ["order-new", "order-old"])

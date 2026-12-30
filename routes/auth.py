@@ -586,7 +586,7 @@ def mypage():
         )
         orders_result = (
             g.supabase.table("orders")
-            .select("id,order_number,created_at,total_amount,status")
+            .select("id,order_number,created_at,total_amount,shipping_fee,status")
             .eq("profile_id", session["user_id"])
             .order("created_at", desc=True)
             .execute()
@@ -614,6 +614,7 @@ def mypage():
         abort(503, description="내 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
     profile = profile_result.data[0] if profile_result.data else None
     items_by_order_id = {}
+    product_total_by_order_id = {}
     for item in item_rows:
         quantity = int(item["quantity"])
         unit_price = Decimal(str(item["price"]))
@@ -624,6 +625,10 @@ def mypage():
             "quantity": quantity,
             "price_display": "{:,}원".format(int(unit_price)),
         })
+        product_total_by_order_id[item["order_id"]] = (
+            product_total_by_order_id.get(item["order_id"], Decimal("0"))
+            + unit_price * quantity
+        )
     orders = []
     for order in order_rows:
         badge_color, status_label = ORDER_STATUS_PRESENTATION.get(
@@ -633,6 +638,12 @@ def mypage():
             "id": order["id"],
             "order_number": order["order_number"],
             "created_at": order["created_at"],
+            "refund_product_total": format(
+                product_total_by_order_id.get(order["id"], Decimal("0")), "f"
+            ),
+            "refund_shipping_fee": format(
+                Decimal(str(order["shipping_fee"])), "f"
+            ),
             "total_display": "{:,}원".format(
                 int(Decimal(str(order["total_amount"])))
             ),
@@ -663,7 +674,9 @@ def mypage():
         error=PASSWORD_CHANGE_ERRORS.get(request.args.get("error")),
         success={
             "password_changed": "비밀번호가 변경되었습니다",
-            "refund_requested": "환불 신청이 접수되었습니다.",
+            "refund_requested": (
+                "환불이 신청되었습니다. 영업일 기준 3~5일 내 처리됩니다."
+            ),
         }.get(request.args.get("success")),
     ))
     response.headers["Cache-Control"] = "no-store"
