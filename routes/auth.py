@@ -29,6 +29,12 @@ ORDER_STATUS_PRESENTATION = {
     "refunded": ("warning", "환불완료"),
 }
 
+REFUND_STATUS_PRESENTATION = {
+    "requested": ("requested", "검토중"),
+    "approved": ("success", "승인됨"),
+    "rejected": ("secondary", "반려됨"),
+}
+
 MESSAGES = {
     "email_not_confirmed": "이메일 인증을 완료해 주세요.",
     "invalid_credentials": "이메일 또는 비밀번호를 확인해 주세요.",
@@ -594,6 +600,13 @@ def mypage():
             if order_ids
             else []
         )
+        refunds_result = (
+            g.supabase.table("refunds")
+            .select("created_at,amount,status,orders(order_number)")
+            .eq("profile_id", session["user_id"])
+            .order("created_at", desc=True)
+            .execute()
+        )
     except (APIError, AuthError, httpx.HTTPError, ValueError) as error:
         current_app.logger.warning("마이페이지 정보 조회 실패 (%s).", type(error).__name__)
         abort(503, description="내 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
@@ -625,10 +638,24 @@ def mypage():
             "status": order.get("status"),
             "items": items_by_order_id.get(order["id"], []),
         })
+    refunds = []
+    for refund in refunds_result.data or []:
+        badge_color, status_label = REFUND_STATUS_PRESENTATION.get(
+            refund.get("status"), ("secondary", refund.get("status") or "상태 확인 중")
+        )
+        order = refund.get("orders")
+        refunds.append({
+            "created_at": refund["created_at"],
+            "order_number": order["order_number"] if order else None,
+            "amount_display": "{:,}원".format(int(Decimal(str(refund["amount"])))),
+            "badge_color": badge_color,
+            "status_label": status_label,
+        })
     response = current_app.make_response(render_template(
         "auth/mypage.html",
         profile=profile,
         orders=orders,
+        refunds=refunds,
         can_change_password=has_email_identity(user),
         error=PASSWORD_CHANGE_ERRORS.get(request.args.get("error")),
         success="비밀번호가 변경되었습니다" if request.args.get("success") == "password_changed" else None,

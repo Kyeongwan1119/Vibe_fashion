@@ -187,10 +187,16 @@ class AuthRouteTests(unittest.TestCase):
             "order_id": "order-new", "product_name": "린넨 셔츠",
             "color": "아이보리", "size": "M", "quantity": 2, "price": 12500,
         }])
+        refunds_query = Mock()
+        refunds_query.select.return_value = refunds_query
+        refunds_query.eq.return_value = refunds_query
+        refunds_query.order.return_value = refunds_query
+        refunds_query.execute.return_value = SimpleNamespace(data=[])
         self.supabase.table.side_effect = {
             "profiles": profile_query,
             "orders": orders_query,
             "order_items": items_query,
+            "refunds": refunds_query,
         }.get
 
         response = self.client.get("/mypage")
@@ -209,6 +215,58 @@ class AuthRouteTests(unittest.TestCase):
         orders_query.eq.assert_called_once_with("profile_id", "user-1")
         orders_query.order.assert_called_once_with("created_at", desc=True)
         items_query.in_.assert_called_once_with("order_id", ["order-new", "order-old"])
+
+    def test_mypage_displays_refund_history_and_statuses(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        refunds_query = Mock()
+        refunds_query.select.return_value = refunds_query
+        refunds_query.eq.return_value = refunds_query
+        refunds_query.order.return_value = refunds_query
+        refunds_query.execute.return_value = SimpleNamespace(data=[
+            {"created_at": "2026-12-30", "amount": 25000, "status": "requested",
+             "orders": {"order_number": "ORDER-NEW"}},
+            {"created_at": "2026-12-29", "amount": 12000, "status": "approved",
+             "orders": {"order_number": "ORDER-MID"}},
+            {"created_at": "2026-12-28", "amount": 1000, "status": "rejected",
+             "orders": None},
+        ])
+        self.supabase.table.side_effect = lambda name: (
+            refunds_query if name == "refunds" else self.supabase.table.return_value
+        )
+
+        response = self.client.get("/mypage")
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(html.index("2026-12-30"), html.index("2026-12-29"))
+        self.assertLess(html.index("2026-12-29"), html.index("2026-12-28"))
+        for value in ("ORDER-NEW", "ORDER-MID", "25,000원", "12,000원", "1,000원",
+                      "주문 정보를 확인할 수 없습니다"):
+            self.assertIn(value, html)
+        self.assertIn('style="background-color: var(--bs-orange);">검토중', html)
+        self.assertIn('class="badge text-bg-success">승인됨', html)
+        self.assertIn('class="badge text-bg-secondary">반려됨', html)
+        self.assertNotIn("아직 환불 내역이 없습니다", html)
+        refunds_query.select.assert_called_once_with(
+            "created_at,amount,status,orders(order_number)"
+        )
+        refunds_query.eq.assert_called_once_with("profile_id", "user-1")
+        refunds_query.order.assert_called_once_with("created_at", desc=True)
+
+    def test_mypage_reports_refund_query_errors(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+        refunds_query = Mock()
+        refunds_query.select.return_value.eq.return_value.order.return_value.execute.side_effect = (
+            httpx.ConnectError("unavailable")
+        )
+        self.supabase.table.side_effect = lambda name: (
+            refunds_query if name == "refunds" else self.supabase.table.return_value
+        )
+        with self.assertLogs(self.app.logger, level="WARNING"):
+            response = self.client.get("/mypage")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("아직 환불 내역이 없습니다", response.get_data(as_text=True))
 
     def test_mypage_reports_missing_profile_and_query_errors(self):
         self.supabase.auth.sign_in_with_password.return_value = self.result
@@ -1032,6 +1090,22 @@ class SupabaseSessionIntegrationTests(unittest.TestCase):
             self.assertEqual(req.headers["apikey"], "publishable-key")
             self.assertEqual(req.headers["authorization"], f"Bearer access-{user_id}")
             self.assertEqual(req.url.params["id"], f"eq.{user_id}")
+
+    def test_mypage_queries_refunds_with_each_users_jwt(self):
+        for user_id in ("one", "two"):
+            client = self.app.test_client()
+            self.login(client, user_id)
+            self.assertEqual(client.get("/mypage").status_code, 200)
+        requests = [req for req in self.requests if req.url.path == "/rest/v1/refunds"]
+        self.assertEqual(len(requests), 2)
+        for req, user_id in zip(requests, ("one", "two")):
+            self.assertEqual(req.headers["apikey"], "publishable-key")
+            self.assertEqual(req.headers["authorization"], f"Bearer access-{user_id}")
+            self.assertEqual(req.url.params["profile_id"], f"eq.{user_id}")
+            self.assertEqual(req.url.params["order"], "created_at.desc")
+            self.assertEqual(
+                req.url.params["select"], "created_at,amount,status,orders(order_number)"
+            )
 
     def test_password_change_uses_isolated_reauthentication_and_original_jwt(self):
         client = self.app.test_client()
