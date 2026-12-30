@@ -14,6 +14,11 @@ def create_app():
     load_dotenv()
 
     app = Flask(__name__)
+    app.config["DUMMY_PAYMENT_ENABLED"] = os.getenv("DUMMY_PAYMENT_ENABLED") == "true"
+    if app.config["DUMMY_PAYMENT_ENABLED"]:
+        app.logger.warning(
+            "더미 결제가 활성화되어 있습니다. 실제 결제 없이 주문과 재고가 변경됩니다."
+        )
     secret_key = os.getenv("SECRET_KEY") or os.getenv("FLASK_SECRET_KEY")
     app.config["SECRET_KEY"] = secret_key or "local-development-key"
     is_azure_app_service = bool(

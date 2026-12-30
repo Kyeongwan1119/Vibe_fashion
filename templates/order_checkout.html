@@ -43,7 +43,11 @@
   {% endfor %}
 
   <div class="alert alert-warning" role="status">
+    {% if test_mode %}
+    더미 결제 모드입니다. 주문을 제출하면 실제 결제 없이 주문과 재고가 변경됩니다.
+    {% else %}
     주문을 제출하면 미결제 주문과 상품 가격 스냅샷이 저장됩니다. 실제 결제는 진행되지 않습니다.
+    {% endif %}
   </div>
 
   <div class="row g-4">
@@ -161,7 +165,7 @@
     checkoutForm.addEventListener("submit", () => {
       const paymentButton = document.getElementById("checkout-payment-button");
       paymentButton.disabled = true;
-      paymentButton.textContent = "결제 처리 중...";
+      paymentButton.textContent = "{% if test_mode %}테스트 결제 처리 중...{% else %}주문 처리 중...{% endif %}";
     });
   }
 </script>

@@ -214,6 +214,16 @@ class ProductRouteTests(unittest.TestCase):
 
         self.assertNotIn("DATABASE", app.config)
 
+    def test_dummy_payment_requires_explicit_environment_setting_on_azure(self):
+        for value, expected in ((None, False), ("false", False), ("true", True)):
+            with self.subTest(value=value):
+                env = {"WEBSITE_SITE_NAME": "test-app"}
+                if value is not None:
+                    env["DUMMY_PAYMENT_ENABLED"] = value
+                with patch.dict(os.environ, env, clear=True), patch("app_factory.load_dotenv"):
+                    app = create_app()
+                self.assertEqual(app.config["DUMMY_PAYMENT_ENABLED"], expected)
+
     def test_missing_supabase_settings_shows_service_error(self):
         with patch.dict(os.environ, {}, clear=True):
             response = self.client.get("/")
@@ -854,6 +864,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("19,000원", html)
         self.assertIn("3,000원", html)
         self.assertIn("22,000원", html)
+        self.assertIn("더미 결제 모드입니다. 주문을 제출하면 실제 결제 없이", html)
         self.assertNotIn("data-change-cart-quantity", html)
         self.assertIn("id=\"checkout-payment-button\"", html)
 
@@ -946,10 +957,12 @@ class ProductRouteTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
-        self.assertIn("더미 결제는 테스트 환경에서만 사용할 수 있습니다.", response.get_data(as_text=True))
+        self.assertIn("더미 결제가 활성화되지 않았습니다.", response.get_data(as_text=True))
 
     def test_order_confirm_rechecks_and_updates_in_required_order(self):
         self.log_in_test_user()
+        self.app.config["TESTING"] = False
+        self.app.config["DUMMY_PAYMENT_ENABLED"] = True
         with self.client.session_transaction() as state:
             state["csrf_token"] = "csrf-test"
         self.configure_order_confirmation_queries(
@@ -1070,6 +1083,7 @@ class ProductRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("20261229-TEST".encode(), response.data)
+        self.assertIn("더미 결제 모드입니다. 실제 결제는 처리되지 않습니다.".encode(), response.data)
         self.assertIn("22,000원".encode(), response.data)
         self.assertIn("서울시 강남구 테스트로 1".encode(), response.data)
         self.assertIn("홍길동".encode(), response.data)
@@ -1285,8 +1299,10 @@ class ProductRouteTests(unittest.TestCase):
             }],
         )
 
-    def test_order_create_in_testing_mode_redirects_to_dummy_confirmation(self):
+    def test_order_create_with_dummy_payment_enabled_redirects_to_confirmation(self):
         self.log_in_test_user()
+        self.app.config["TESTING"] = False
+        self.app.config["DUMMY_PAYMENT_ENABLED"] = True
         with self.client.session_transaction() as state:
             state["csrf_token"] = "csrf-test"
         self.configure_order_queries(
@@ -1319,6 +1335,40 @@ class ProductRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 307)
         self.assertEqual(response.headers["Location"], "/order/confirm/order-1")
+
+        self.configure_order_confirmation_queries(
+            [{
+                "id": "order-1", "profile_id": "user-1", "status": "pending",
+                "total_amount": 0, "shipping_fee": 0,
+            }],
+            [{
+                "id": "item-1", "product_id": "product-1", "option_id": "option-1",
+                "product_name": "주문 상품", "color": "네이비", "size": "L",
+                "quantity": 1, "price": "10000",
+                "product": {
+                    "id": "product-1", "name": "주문 상품", "price": 10000,
+                    "sale_price": None, "is_active": True,
+                },
+                "option": {
+                    "id": "option-1", "product_id": "product-1",
+                    "color": "네이비", "size": "L", "stock": 2,
+                    "additional_price": 0,
+                },
+            }],
+        )
+        with (
+            patch.dict(os.environ, {
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_SECRET_KEY": "server-only-test-key",
+            }),
+            patch("routes.main.create_client", return_value=self.service_client),
+        ):
+            confirmation = self.client.post(
+                response.headers["Location"], data={"csrf_token": "csrf-test"}
+            )
+        self.assertEqual(confirmation.status_code, 302)
+        self.assertEqual(confirmation.headers["Location"], "/order/complete/order-1")
+        self.assertEqual(self.paid_order_query.update.call_args.args[0]["status"], "paid")
 
     def test_order_create_does_not_render_success_when_item_insert_returns_no_rows(self):
         self.log_in_test_user()

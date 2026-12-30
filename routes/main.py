@@ -604,6 +604,10 @@ def _render_cart_page(snapshot, unavailable=False):
     )
 
 
+def _dummy_payment_enabled():
+    return current_app.testing or current_app.config.get("DUMMY_PAYMENT_ENABLED", False)
+
+
 def _render_checkout_page(
     snapshot,
     form_values=None,
@@ -621,7 +625,7 @@ def _render_checkout_page(
         total_display="{:,}원".format(snapshot["total"]),
         form_values=form_values or {},
         errors=errors or [],
-        test_mode=current_app.testing,
+        test_mode=_dummy_payment_enabled(),
         order_created=order_created,
         order_number=order_number,
         order_id=order_id,
@@ -864,7 +868,7 @@ def create_order():
             503,
         )
 
-    if current_app.testing:
+    if _dummy_payment_enabled():
         return redirect(
             url_for("main.confirm_order", order_id=order_id),
             code=307,
@@ -890,10 +894,10 @@ def confirm_order(order_id):
     supplied_token = request.form.get("csrf_token", "")
     if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
         return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
-    if not current_app.testing:
+    if not _dummy_payment_enabled():
         return _render_order_confirmation_error(
             order_id,
-            "더미 결제는 테스트 환경에서만 사용할 수 있습니다.",
+            "더미 결제가 활성화되지 않았습니다.",
             403,
         )
 
@@ -1192,6 +1196,7 @@ def order_complete(order_id):
             )
         return render_template(
             "order_complete.html",
+            test_mode=_dummy_payment_enabled(),
             order_number=order["order_number"],
             order_status=order["status"],
             recipient_name=order["recipient_name"],
