@@ -1,19 +1,46 @@
 {% extends "base.html" %}
 
 {% block content %}
-<section class="hero-section">
-  <div class="container">
+<section class="hero-section" id="new">
+  <div class="container hero-layout">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="eyebrow-dot"></span> THE BUCKET HAT EDIT · 2026</p>
-      <h1>햇살 아래,<br>오늘의 <span>버킷햇.</span></h1>
-      <p class="hero-description">툭 얹으면 완성되는 스트리트 무드.<br>오늘은 어떤 컬러로 나갈까?</p>
-      <a class="btn hero-button" href="#collection">Shop now <span aria-hidden="true">↗</span></a>
-      <p class="hero-footnote">4 COLORS · 1 GOOD MOOD</p>
+      <p class="eyebrow"><span class="eyebrow-dot"></span> THE EVERYDAY BUCKET HAT CLUB</p>
+      <h1>햇살을 쓰는<br>가장 쉬운 <span>방법.</span></h1>
+      <p class="hero-description">가벼운 실루엣에 취향을 담아,<br>오늘의 룩에 버킷햇 한 점.</p>
+      <a class="btn hero-button" href="#collection">버킷햇 둘러보기 <span aria-hidden="true">↗</span></a>
+      <p class="hero-footnote">YOUR SHADE · YOUR MOOD · YOUR EVERYDAY</p>
     </div>
-    <div class="hero-art">
-      <span class="hero-sticker">SUN<br>ON</span>
-      <img class="hero-image" src="{{ url_for('static', filename='images/hero-bucket-hat.svg') }}" alt="올리브 그린 버킷햇 일러스트">
-      <span class="hero-art-caption">GOOD HAIR DAY, ANY DAY.</span>
+    <div class="hero-visual">
+      <div class="hero-visual-topline">
+        <span>VIBE / FIELD NOTES</span>
+        <span>NO. 01 — DAILY SHADE</span>
+      </div>
+      {% if products and products[0].image %}
+      <img
+        class="hero-product-image"
+        src="{{ products[0].image }}"
+        alt="{{ products[0].name }} 버킷햇"
+        fetchpriority="high">
+      {% else %}
+      <div class="hero-product-placeholder" role="img" aria-label="버킷햇 컬렉션">
+        <span>BUCKET<br>HATS</span>
+        <span class="placeholder-caption">MADE FOR YOUR EVERYDAY</span>
+      </div>
+      {% endif %}
+      {% if products %}
+      <div class="hero-product-label">
+        <span class="hero-product-kicker">THE DAILY PICK</span>
+        <span class="hero-product-name">{{ products[0].name }}</span>
+        <span class="hero-product-colors">{{ products[0].colors|join(' · ') }}</span>
+      </div>
+      {% else %}
+      <div class="hero-product-label">
+        <span class="hero-product-kicker">THE DAILY PICK</span>
+        <span class="hero-product-name">나만의 버킷햇을 찾아보세요</span>
+        <span class="hero-product-colors">A LITTLE SHADE, A LOT OF MOOD</span>
+      </div>
+      {% endif %}
+      <span class="hero-visual-index" aria-hidden="true">01</span>
     </div>
   </div>
 </section>
@@ -22,10 +49,10 @@
   <div class="container">
     <div class="section-heading d-flex flex-column flex-md-row justify-content-between align-items-md-end">
       <div>
-        <p class="eyebrow"><span class="eyebrow-dot"></span> THE COLOR LINE-UP</p>
-        <h2 id="new">오늘의 모자, 오늘의 무드</h2>
+        <p class="eyebrow"><span class="eyebrow-dot"></span> FIND YOUR EVERYDAY SHADE</p>
+        <h2>오늘의 버킷햇, 오늘의 무드</h2>
       </div>
-      <p class="section-note mb-0">하나씩 다른 매력, 전부 매일 쓰고 싶은 컬러.</p>
+      <p class="section-note mb-0">컬러와 실루엣으로 고르는 나만의 데일리 버킷햇.</p>
     </div>
 
     <div class="row g-4 product-grid">
@@ -80,8 +107,9 @@
 
 <section class="brand-note">
   <div class="container text-center">
-    <p class="eyebrow"><span class="eyebrow-dot"></span> MADE TO GO PLACES</p>
-    <h2>가볍게 쓰고,<br class="d-sm-none"> 멀리 나가자!</h2>
+    <p class="eyebrow"><span class="eyebrow-dot"></span> SHADE YOUR OWN WAY</p>
+    <h2>늘 쓰는 모자도<br class="d-sm-none"> 오늘의 무드를 바꾸니까.</h2>
+    <p class="brand-note-caption">FIND YOUR FIT. PICK YOUR SHADE. MAKE IT YOURS.</p>
   </div>
 </section>
 {% endblock %}

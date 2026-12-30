@@ -13,7 +13,13 @@
     <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
   </head>
   <body>
-    <nav class="navbar navbar-expand-lg py-3">
+    <div class="announcement-bar">
+      <div class="container d-flex justify-content-between align-items-center gap-3">
+        <span>VIBE HAT CLUB <span class="announcement-divider">/</span> EVERYDAY SHADE, EVERYDAY MOOD</span>
+        <a href="{{ url_for('main.home') }}#collection">새로운 버킷햇 보기 <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <nav class="navbar navbar-expand-lg">
       <div class="container">
         <a class="navbar-brand" href="{{ url_for('main.home') }}">VIBE<span>·</span>HAT CLUB</a>
         <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNavigation" aria-controls="mainNavigation" aria-expanded="false" aria-label="메뉴 열기">
@@ -21,21 +27,22 @@
         </button>
         <div class="collapse navbar-collapse" id="mainNavigation">
           <ul class="navbar-nav mx-auto gap-lg-4">
-            <li class="nav-item"><a class="nav-link" href="#new">NEW DROP</a></li>
-            <li class="nav-item"><a class="nav-link" href="#collection">BUCKET HATS</a></li>
-            <li class="nav-item"><a class="nav-link" href="#about">OUR MOOD</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.home') }}#new">NEW DROP</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.home') }}#collection">BUCKET HATS</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ url_for('main.home') }}#about">OUR MOOD</a></li>
           </ul>
-          {% if session.get("user_id") %}
-          <a class="nav-link me-lg-3" href="{{ url_for('mypage') }}">마이페이지</a>
-          <form method="post" action="{{ url_for('auth.logout') }}">
-            <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
-            <button type="submit" class="btn nav-link me-lg-3">로그아웃</button>
-          </form>
-          {% else %}
-          <a class="nav-link me-lg-3" href="/auth/login">로그인</a>
-          {% endif %}
-          <a class="nav-link me-lg-3" href="{{ url_for('main.cart') }}">장바구니</a>
-          <a class="nav-link cart-link" href="#collection" aria-label="쇼핑하러 가기">SHOP NOW <span aria-hidden="true">↗</span></a>
+          <div class="nav-actions">
+            {% if session.get("user_id") %}
+            <a class="nav-link" href="{{ url_for('mypage') }}">마이페이지</a>
+            <form method="post" action="{{ url_for('auth.logout') }}">
+              <input type="hidden" name="csrf_token" value="{{ session.get('csrf_token', '') }}">
+              <button type="submit" class="btn nav-link">로그아웃</button>
+            </form>
+            {% else %}
+            <a class="nav-link" href="{{ url_for('auth.login') }}">로그인</a>
+            {% endif %}
+            <a class="cart-link" href="{{ url_for('main.cart') }}" aria-label="장바구니 보기"><span>장바구니</span><span class="cart-arrow" aria-hidden="true">↗</span></a>
+          </div>
         </div>
       </div>
     </nav>
@@ -45,10 +52,13 @@
     </main>
 
     <footer class="site-footer" id="about">
-      <div class="container d-flex flex-column flex-md-row justify-content-between gap-3">
-        <div>
+      <div class="container">
+        <div class="footer-main">
+          <div>
           <a class="navbar-brand footer-brand" href="{{ url_for('main.home') }}">VIBE<span>·</span>HAT CLUB</a>
-          <p class="mb-0 mt-2">오늘의 룩에 기분 좋은 한 끗.</p>
+            <p class="mb-0 mt-2">오늘의 햇살과 기분을 함께 쓰는 버킷햇.</p>
+          </div>
+          <a class="footer-shop-link" href="{{ url_for('main.home') }}#collection">버킷햇 컬렉션 보기 <span aria-hidden="true">↗</span></a>
         </div>
         <p class="mb-0 footer-copy">© 2026 VIBE-FASHION. MADE FOR SUNNY DAYS.</p>
       </div>
