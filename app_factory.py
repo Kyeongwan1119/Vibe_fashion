@@ -15,7 +15,36 @@ def create_app():
 
     app = Flask(__name__)
     app.config["DUMMY_PAYMENT_ENABLED"] = os.getenv("DUMMY_PAYMENT_ENABLED") == "true"
-    if app.config["DUMMY_PAYMENT_ENABLED"]:
+    toss_client_key = os.getenv("TOSSPAYMENTS_CLIENT_KEY")
+    toss_secret_key = os.getenv("TOSSPAYMENTS_SECRET_KEY")
+    if toss_client_key and toss_secret_key:
+        client_environment = (
+            "test" if toss_client_key.startswith("test_ck_")
+            else "live" if toss_client_key.startswith("live_ck_")
+            else None
+        )
+        secret_environment = (
+            "test" if toss_secret_key.startswith("test_sk_")
+            else "live" if toss_secret_key.startswith("live_sk_")
+            else None
+        )
+        if not client_environment or client_environment != secret_environment:
+            raise RuntimeError(
+                "토스페이먼츠 API 개별 연동 키의 형식 또는 테스트/라이브 환경이 올바르지 않습니다."
+            )
+        app.config["TOSSPAYMENTS_CLIENT_KEY"] = toss_client_key
+        app.config["TOSSPAYMENTS_SECRET_KEY"] = toss_secret_key
+        app.config["TOSS_PAYMENTS_ENABLED"] = True
+    else:
+        app.config["TOSS_PAYMENTS_ENABLED"] = False
+        if toss_client_key or toss_secret_key:
+            app.logger.warning(
+                "토스페이먼츠 결제가 비활성화되었습니다. 클라이언트 키와 시크릿 키를 모두 설정하세요."
+            )
+    if (
+        app.config["DUMMY_PAYMENT_ENABLED"]
+        and not app.config["TOSS_PAYMENTS_ENABLED"]
+    ):
         app.logger.warning(
             "더미 결제가 활성화되어 있습니다. 실제 결제 없이 주문과 재고가 변경됩니다."
         )

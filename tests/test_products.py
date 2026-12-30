@@ -224,6 +224,39 @@ class ProductRouteTests(unittest.TestCase):
                     app = create_app()
                 self.assertEqual(app.config["DUMMY_PAYMENT_ENABLED"], expected)
 
+    def test_app_factory_enables_matching_individual_toss_payment_keys(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "TOSSPAYMENTS_CLIENT_KEY": "test_ck_client",
+                    "TOSSPAYMENTS_SECRET_KEY": "test_sk_secret",
+                },
+                clear=True,
+            ),
+            patch("app_factory.load_dotenv"),
+        ):
+            app = create_app()
+
+        self.assertTrue(app.config["TOSS_PAYMENTS_ENABLED"])
+        self.assertEqual(app.config["TOSSPAYMENTS_CLIENT_KEY"], "test_ck_client")
+        self.assertEqual(app.config["TOSSPAYMENTS_SECRET_KEY"], "test_sk_secret")
+
+    def test_app_factory_rejects_mixed_toss_key_environments(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "TOSSPAYMENTS_CLIENT_KEY": "test_ck_client",
+                    "TOSSPAYMENTS_SECRET_KEY": "live_sk_secret",
+                },
+                clear=True,
+            ),
+            patch("app_factory.load_dotenv"),
+            self.assertRaises(RuntimeError),
+        ):
+            create_app()
+
     def test_missing_supabase_settings_shows_service_error(self):
         with patch.dict(os.environ, {}, clear=True):
             response = self.client.get("/")
@@ -864,7 +897,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("19,000원", html)
         self.assertIn("3,000원", html)
         self.assertIn("22,000원", html)
-        self.assertIn("더미 결제 모드입니다. 주문을 제출하면 실제 결제 없이", html)
+        self.assertIn("주문하기를 눌러도 주문만 접수되며", html)
         self.assertNotIn("data-change-cart-quantity", html)
         self.assertIn("id=\"checkout-payment-button\"", html)
 
@@ -1021,6 +1054,122 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(
             self.paid_order_query.update.call_args.args[0]["status"], "paid"
         )
+
+    def test_order_confirm_approves_toss_payment_and_saves_payment_key(self):
+        self.log_in_test_user()
+        self.app.config.update(
+            TESTING=False,
+            TOSS_PAYMENTS_ENABLED=True,
+            TOSSPAYMENTS_SECRET_KEY="test_sk_secret",
+        )
+        self.configure_order_confirmation_queries(
+            [{
+                "id": "order-1", "profile_id": "user-1", "status": "pending",
+                "total_amount": 0, "shipping_fee": 0,
+            }],
+            [{
+                "id": "item-1", "product_id": "product-1", "option_id": "option-1",
+                "product_name": "주문 상품", "color": "네이비", "size": "L",
+                "quantity": 2, "price": "9500",
+                "product": {
+                    "id": "product-1", "name": "주문 상품", "price": 10000,
+                    "sale_price": 9000, "is_active": True,
+                },
+                "option": {
+                    "id": "option-1", "product_id": "product-1",
+                    "color": "네이비", "size": "L",
+                    "additional_price": 500, "stock": 4,
+                },
+            }],
+        )
+        payment_response = Mock(status_code=200)
+        payment_response.json.return_value = {
+            "status": "DONE",
+            "paymentKey": "payment-key-1",
+            "orderId": "order-1",
+            "totalAmount": 22000,
+        }
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_SECRET_KEY": "server-only-test-key",
+                },
+            ),
+            patch("routes.main.create_client", return_value=self.service_client),
+            patch("routes.main.httpx.post", return_value=payment_response) as toss_post,
+        ):
+            response = self.client.get(
+                "/order/confirm/order-1",
+                query_string={
+                    "paymentKey": "payment-key-1",
+                    "orderId": "order-1",
+                    "amount": "22000",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/order/complete/order-1")
+        self.assertEqual(
+            toss_post.call_args.args[0],
+            "https://api.tosspayments.com/v1/payments/confirm",
+        )
+        self.assertEqual(
+            toss_post.call_args.kwargs["json"],
+            {
+                "paymentKey": "payment-key-1",
+                "orderId": "order-1",
+                "amount": 22000,
+            },
+        )
+        self.assertEqual(
+            self.paid_order_query.update.call_args.args[0]["toss_payment_key"],
+            "payment-key-1",
+        )
+
+    def test_order_confirm_rejects_toss_amount_mismatch_before_approval(self):
+        self.log_in_test_user()
+        self.app.config.update(
+            TESTING=False,
+            TOSS_PAYMENTS_ENABLED=True,
+            TOSSPAYMENTS_SECRET_KEY="test_sk_secret",
+        )
+        self.configure_order_confirmation_queries(
+            [{
+                "id": "order-1", "profile_id": "user-1", "status": "pending",
+                "total_amount": 0, "shipping_fee": 0,
+            }],
+            [{
+                "id": "item-1", "product_id": "product-1", "option_id": "option-1",
+                "product_name": "주문 상품", "color": "네이비", "size": "L",
+                "quantity": 2, "price": "9500",
+                "product": {
+                    "id": "product-1", "name": "주문 상품", "price": 10000,
+                    "sale_price": 9000, "is_active": True,
+                },
+                "option": {
+                    "id": "option-1", "product_id": "product-1",
+                    "color": "네이비", "size": "L",
+                    "additional_price": 500, "stock": 4,
+                },
+            }],
+        )
+
+        with patch("routes.main.httpx.post") as toss_post:
+            response = self.client.get(
+                "/order/confirm/order-1",
+                query_string={
+                    "paymentKey": "payment-key-1",
+                    "orderId": "order-1",
+                    "amount": "22001",
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("결제 금액이 현재 주문 금액과 일치하지 않습니다.".encode(), response.data)
+        toss_post.assert_not_called()
 
     def test_order_confirm_rejects_order_before_creating_privileged_client(self):
         self.log_in_test_user()
@@ -1268,8 +1417,10 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn("실제 결제는 처리되지 않았습니다.".encode(), response.data)
         self.assertNotIn("결제가 정상적으로 처리되었습니다.".encode(), response.data)
         self.assertIn('<span class="badge text-bg-secondary">결제대기'.encode(), response.data)
-        self.assertIn('href="/mypage">마이페이지로'.encode(), response.data)
-        self.assertIn('href="/">쇼핑 계속하기'.encode(), response.data)
+        self.assertIn('class="nav nav-tabs nav-fill flex-column flex-sm-row"'.encode(), response.data)
+        self.assertIn('href="/mypage">마이페이지</a>'.encode(), response.data)
+        self.assertIn('href="/">쇼핑 계속하기</a>'.encode(), response.data)
+        self.assertIn('href="/cart">장바구니로 돌아가기</a>'.encode(), response.data)
         self.assertEqual(
             [call.args[0] for call in self.supabase.table.call_args_list],
             ["carts", "orders", "order_items"],
@@ -1299,7 +1450,76 @@ class ProductRouteTests(unittest.TestCase):
             }],
         )
 
-    def test_order_create_with_dummy_payment_enabled_redirects_to_confirmation(self):
+    def test_order_create_exposes_only_client_key_for_real_toss_checkout(self):
+        self.log_in_test_user()
+        self.app.config.update(
+            TESTING=False,
+            DUMMY_PAYMENT_ENABLED=True,
+            TOSS_PAYMENTS_ENABLED=True,
+            TOSSPAYMENTS_CLIENT_KEY="test_ck_public",
+            TOSSPAYMENTS_SECRET_KEY="test_sk_private",
+        )
+        with self.client.session_transaction() as state:
+            state["csrf_token"] = "csrf-test"
+        self.configure_order_queries(
+            [{
+                "id": "cart-1",
+                "product_id": "product-1",
+                "option_id": "option-1",
+                "quantity": 2,
+                "product": {
+                    "id": "product-1",
+                    "name": "주문 상품",
+                    "price": 10000,
+                    "sale_price": 9000,
+                    "thumbnail_url": None,
+                },
+                "option": {
+                    "id": "option-1",
+                    "product_id": "product-1",
+                    "color": "네이비",
+                    "size": "L",
+                    "stock": 4,
+                    "additional_price": 500,
+                },
+            }]
+        )
+
+        response = self.client.post(
+            "/order/create",
+            data={
+                "csrf_token": "csrf-test",
+                "recipient_name": "홍길동",
+                "recipient_phone": "010-1234-5678",
+                "shipping_address": "서울시 주소 123",
+            },
+        )
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("test_ck_public", html)
+        self.assertIn("toss_payment.js", html)
+        self.assertIn('data-amount="22000"', html)
+        self.assertIn("22000", html)
+        self.assertNotIn("test_sk_private", html)
+        self.assertIn("/order/payment/fail", html)
+        self.assertNotIn("더미 결제 모드입니다.", html)
+        self.assertNotIn("테스트 결제 및 주문 확정", html)
+        self.assertIn('class="btn btn-success btn-lg w-100 py-3 fs-5"', html)
+        self.assertIn(
+            'class="nav nav-tabs nav-fill flex-column flex-sm-row"',
+            html,
+        )
+        self.assertIn('class="nav-link fs-5 fw-semibold py-3"', html)
+        self.assertIn('href="/mypage">마이페이지</a>', html)
+        self.assertIn('href="/">쇼핑 계속하기</a>', html)
+        self.assertIn('href="/cart">장바구니로 돌아가기</a>', html)
+        self.assertLess(
+            html.index('aria-label="주문 후 이동 메뉴"'),
+            html.index('id="toss-payment-title"'),
+        )
+
+    def test_order_create_with_dummy_payment_enabled_requires_explicit_confirmation(self):
         self.log_in_test_user()
         self.app.config["TESTING"] = False
         self.app.config["DUMMY_PAYMENT_ENABLED"] = True
@@ -1333,42 +1553,15 @@ class ProductRouteTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 307)
-        self.assertEqual(response.headers["Location"], "/order/confirm/order-1")
-
-        self.configure_order_confirmation_queries(
-            [{
-                "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
-            }],
-            [{
-                "id": "item-1", "product_id": "product-1", "option_id": "option-1",
-                "product_name": "주문 상품", "color": "네이비", "size": "L",
-                "quantity": 1, "price": "10000",
-                "product": {
-                    "id": "product-1", "name": "주문 상품", "price": 10000,
-                    "sale_price": None, "is_active": True,
-                },
-                "option": {
-                    "id": "option-1", "product_id": "product-1",
-                    "color": "네이비", "size": "L", "stock": 2,
-                    "additional_price": 0,
-                },
-            }],
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("결제대기".encode(), response.data)
+        self.assertIn("테스트 결제 및 주문 확정".encode(), response.data)
+        self.assertIn('action="/order/confirm/order-1"', html)
+        self.assertEqual(
+            [call.args[0] for call in self.supabase.table.call_args_list],
+            ["carts", "orders", "order_items"],
         )
-        with (
-            patch.dict(os.environ, {
-                "SUPABASE_URL": "https://example.supabase.co",
-                "SUPABASE_SECRET_KEY": "server-only-test-key",
-            }),
-            patch("routes.main.create_client", return_value=self.service_client),
-        ):
-            confirmation = self.client.post(
-                response.headers["Location"], data={"csrf_token": "csrf-test"}
-            )
-        self.assertEqual(confirmation.status_code, 302)
-        self.assertEqual(confirmation.headers["Location"], "/order/complete/order-1")
-        self.assertEqual(self.paid_order_query.update.call_args.args[0]["status"], "paid")
 
     def test_order_create_does_not_render_success_when_item_insert_returns_no_rows(self):
         self.log_in_test_user()

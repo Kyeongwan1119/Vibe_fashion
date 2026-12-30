@@ -614,7 +614,14 @@ def _render_cart_page(snapshot, unavailable=False):
 
 
 def _dummy_payment_enabled():
-    return current_app.testing or current_app.config.get("DUMMY_PAYMENT_ENABLED", False)
+    return current_app.testing or (
+        current_app.config.get("DUMMY_PAYMENT_ENABLED", False)
+        and not _toss_payment_enabled()
+    )
+
+
+def _toss_payment_enabled():
+    return current_app.config.get("TOSS_PAYMENTS_ENABLED", False)
 
 
 def _render_checkout_page(
@@ -625,6 +632,10 @@ def _render_checkout_page(
     order_number=None,
     order_id=None,
     order_status=None,
+    payment_amount=None,
+    payment_order_name=None,
+    payment_customer_name=None,
+    payment_customer_phone=None,
 ):
     return render_template(
         "order_checkout.html",
@@ -639,10 +650,57 @@ def _render_checkout_page(
         order_number=order_number,
         order_id=order_id,
         order_status=order_status,
+        payment_enabled=_toss_payment_enabled(),
+        toss_client_key=current_app.config.get("TOSSPAYMENTS_CLIENT_KEY"),
+        payment_amount=payment_amount,
+        payment_order_name=payment_order_name,
+        payment_customer_name=payment_customer_name,
+        payment_customer_phone=payment_customer_phone,
     )
 
 
-def _render_order_confirmation_error(order_id, message, status, partial_failure=False):
+def _cancel_toss_payment(payment_key):
+    secret_key = current_app.config.get("TOSSPAYMENTS_SECRET_KEY")
+    if not secret_key:
+        current_app.logger.error("토스페이먼츠 결제 취소 키가 설정되지 않았습니다.")
+        return False
+    try:
+        response = httpx.post(
+            "https://api.tosspayments.com/v1/payments/{}/cancel".format(
+                payment_key
+            ),
+            auth=httpx.BasicAuth(secret_key, ""),
+            json={"cancelReason": "주문 처리 실패"},
+            timeout=10.0,
+        )
+        if response.status_code != 200:
+            current_app.logger.error(
+                "주문 처리 실패 후 토스페이먼츠 자동 취소에 실패했습니다 (HTTP %s).",
+                response.status_code,
+            )
+            return False
+        return True
+    except httpx.HTTPError as error:
+        current_app.logger.error(
+            "주문 처리 실패 후 토스페이먼츠 자동 취소 요청에 실패했습니다 (%s).",
+            type(error).__name__,
+        )
+        return False
+
+
+def _render_order_confirmation_error(
+    order_id, message, status, partial_failure=False, payment_key=None
+):
+    if payment_key:
+        if _cancel_toss_payment(payment_key):
+            message = "{} 결제는 자동으로 취소되었습니다. 새 주문을 시도해 주세요.".format(
+                message
+            )
+        else:
+            message = (
+                "{} 결제가 승인되었을 수 있으므로 결제 내역을 확인하고 "
+                "고객센터에 문의해 주세요.".format(message)
+            )
     return render_template(
         "order_confirmation_error.html",
         order_id=order_id,
@@ -877,40 +935,62 @@ def create_order():
             503,
         )
 
-    if _dummy_payment_enabled():
-        return redirect(
-            url_for("main.confirm_order", order_id=order_id),
-            code=307,
+    payment_order_name = snapshot["items"][0]["name"]
+    if len(snapshot["items"]) > 1:
+        payment_order_name = "{} 외 {}건".format(
+            payment_order_name,
+            len(snapshot["items"]) - 1,
         )
-
     return _render_checkout_page(
         snapshot,
         order_created=True,
         order_number=order_number,
         order_id=order_id,
         order_status="pending",
+        payment_amount=int(snapshot["total"]),
+        payment_order_name=payment_order_name[:100],
+        payment_customer_name=form_values["recipient_name"],
+        payment_customer_phone=form_values["recipient_phone"].replace("-", ""),
     )
 
 
-@main.post("/order/confirm/<order_id>")
+@main.route("/order/confirm/<order_id>", methods=["GET", "POST"])
 def confirm_order(order_id):
-    """테스트 결제 성공 후 주문 소유권과 현재 상품 정보를 확인해 주문을 확정합니다."""
+    """토스페이먼츠 승인 또는 테스트 결제 후 주문을 확정합니다."""
     user_id = session.get("user_id")
     if not user_id:
         return redirect(url_for("auth.login", error="login_required"))
 
-    csrf_token = session.get("csrf_token", "")
-    supplied_token = request.form.get("csrf_token", "")
-    if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
-        return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
-    if not _dummy_payment_enabled():
-        return _render_order_confirmation_error(
-            order_id,
-            "더미 결제가 활성화되지 않았습니다.",
-            403,
-        )
+    payment_key = None
+    requested_amount = None
+    if request.method == "GET":
+        payment_key = request.args.get("paymentKey", "")
+        callback_order_id = request.args.get("orderId", "")
+        amount_value = request.args.get("amount", "")
+        if (
+            not _toss_payment_enabled()
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", payment_key)
+            or callback_order_id != order_id
+            or not re.fullmatch(r"[0-9]{1,10}", amount_value)
+        ):
+            return _render_order_confirmation_error(
+                order_id, "결제 확인 정보가 올바르지 않습니다.", 400
+            )
+        requested_amount = int(amount_value)
+    else:
+        csrf_token = session.get("csrf_token", "")
+        supplied_token = request.form.get("csrf_token", "")
+        if not csrf_token or not secrets.compare_digest(csrf_token, supplied_token):
+            return "요청이 유효하지 않습니다. 페이지를 새로고침해 주세요.", 400
+        if not _dummy_payment_enabled():
+            return _render_order_confirmation_error(
+                order_id,
+                "더미 결제가 활성화되지 않았습니다.",
+                403,
+            )
 
     phase = "주문 확인"
+    approved_payment_key = None
     try:
         order_response = (
             g.supabase.table("orders")
@@ -1012,16 +1092,90 @@ def confirm_order(order_id):
 
         shipping_fee = Decimal("0") if subtotal >= 50000 else Decimal("3000")
         total_amount = subtotal + shipping_fee
+        if requested_amount is not None:
+            if (
+                total_amount != Decimal(requested_amount)
+                or total_amount != total_amount.to_integral_value()
+            ):
+                return _render_order_confirmation_error(
+                    order_id,
+                    "결제 금액이 현재 주문 금액과 일치하지 않습니다.",
+                    409,
+                )
 
         supabase_url = os.getenv("SUPABASE_URL")
         service_key = os.getenv("SUPABASE_SECRET_KEY")
         if not supabase_url or not service_key:
             current_app.logger.error("주문 확정에 필요한 서버 전용 Supabase 설정이 없습니다.")
             return _render_order_confirmation_error(
-                order_id, "주문 확정 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.", 503
+                order_id,
+                "주문 확정 서비스를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+                503,
             )
-
         service_client = create_client(supabase_url, service_key)
+
+        if requested_amount is not None:
+            phase = "토스페이먼츠 결제 승인"
+            secret_key = current_app.config.get("TOSSPAYMENTS_SECRET_KEY")
+            try:
+                payment_response = httpx.post(
+                    "https://api.tosspayments.com/v1/payments/confirm",
+                    auth=httpx.BasicAuth(secret_key, ""),
+                    json={
+                        "paymentKey": payment_key,
+                        "orderId": order_id,
+                        "amount": requested_amount,
+                    },
+                    timeout=10.0,
+                )
+            except httpx.HTTPError as error:
+                current_app.logger.error(
+                    "토스페이먼츠 결제 승인 요청에 실패했습니다 (%s).",
+                    type(error).__name__,
+                )
+                return _render_order_confirmation_error(
+                    order_id,
+                    "결제 승인 응답을 확인하지 못했습니다.",
+                    503,
+                    payment_key=payment_key,
+                )
+            if payment_response.status_code != 200:
+                try:
+                    error_code = payment_response.json().get("code", "unknown")
+                except (ValueError, AttributeError):
+                    error_code = "unknown"
+                current_app.logger.warning(
+                    "토스페이먼츠 결제 승인 거절 (HTTP %s, 코드: %s).",
+                    payment_response.status_code,
+                    error_code,
+                )
+                return _render_order_confirmation_error(
+                    order_id,
+                    "결제 승인이 거절되었습니다. 결제 정보를 확인한 뒤 다시 시도해 주세요.",
+                    402,
+                )
+            try:
+                payment_data = payment_response.json()
+                approved_amount = Decimal(str(payment_data.get("totalAmount")))
+            except (ValueError, AttributeError, ArithmeticError):
+                payment_data = {}
+                approved_amount = Decimal("-1")
+            if (
+                payment_data.get("status") != "DONE"
+                or payment_data.get("paymentKey") != payment_key
+                or payment_data.get("orderId") != order_id
+                or approved_amount != total_amount
+            ):
+                current_app.logger.error(
+                    "토스페이먼츠 승인 응답의 주문 또는 금액 검증에 실패했습니다."
+                )
+                return _render_order_confirmation_error(
+                    order_id,
+                    "결제 승인 결과가 주문 정보와 일치하지 않습니다.",
+                    409,
+                    payment_key=payment_key,
+                )
+            approved_payment_key = payment_key
 
         phase = "조건부 재고 차감"
         for option_id, quantity in sorted(quantities_by_option.items()):
@@ -1040,6 +1194,7 @@ def confirm_order(order_id):
                     "재고 차감에 실패했습니다. 주문은 확정되지 않았습니다.",
                     409,
                     partial_failure=True,
+                    payment_key=approved_payment_key,
                 )
 
         phase = "미결제 주문 금액 저장"
@@ -1066,6 +1221,7 @@ def confirm_order(order_id):
                 "주문 금액 저장에 실패했습니다. 주문은 확정되지 않았습니다.",
                 409,
                 partial_failure=True,
+                payment_key=approved_payment_key,
             )
 
         phase = "주문 장바구니 항목 삭제"
@@ -1085,19 +1241,21 @@ def confirm_order(order_id):
                     "주문 장바구니 항목 삭제에 실패했습니다. 주문은 확정되지 않았습니다.",
                     409,
                     partial_failure=True,
+                    payment_key=approved_payment_key,
                 )
 
         phase = "결제 완료 상태 저장"
         paid_at = datetime.now(timezone.utc).isoformat()
+        paid_order_update = {
+            "status": "paid",
+            "paid_at": paid_at,
+            "updated_at": paid_at,
+        }
+        if approved_payment_key:
+            paid_order_update["toss_payment_key"] = approved_payment_key
         paid_order_response = (
             service_client.table("orders")
-            .update(
-                {
-                    "status": "paid",
-                    "paid_at": paid_at,
-                    "updated_at": paid_at,
-                }
-            )
+            .update(paid_order_update)
             .eq("id", order_id)
             .eq("profile_id", user_id)
             .eq("status", "pending")
@@ -1114,6 +1272,7 @@ def confirm_order(order_id):
                 "결제 완료 상태 저장에 실패했습니다. 주문은 확정되지 않았습니다.",
                 409,
                 partial_failure=True,
+                payment_key=approved_payment_key,
             )
     except APIError as error:
         current_app.logger.error(
@@ -1131,6 +1290,7 @@ def confirm_order(order_id):
                 "주문 장바구니 항목 삭제",
                 "결제 완료 상태 저장",
             },
+            payment_key=approved_payment_key,
         )
     except (httpx.HTTPError, KeyError, TypeError, ValueError, ArithmeticError) as error:
         current_app.logger.error(
@@ -1148,9 +1308,25 @@ def confirm_order(order_id):
                 "주문 장바구니 항목 삭제",
                 "결제 완료 상태 저장",
             },
+            payment_key=approved_payment_key,
         )
 
     return redirect(url_for("main.order_complete", order_id=order_id))
+
+
+@main.get("/order/payment/fail")
+def payment_failure():
+    """토스페이먼츠 결제 실패 또는 취소 결과를 사용자에게 알립니다."""
+    error_code = request.args.get("code", "")
+    if error_code == "PAY_PROCESS_CANCELED":
+        message = "결제가 취소되었습니다. 주문은 결제 대기 상태로 유지됩니다."
+    else:
+        message = "결제에 실패했습니다. 결제 정보를 확인한 뒤 다시 시도해 주세요."
+    return _render_order_confirmation_error(
+        request.args.get("orderId", ""),
+        message,
+        400,
+    )
 
 
 def _render_refund_error(
