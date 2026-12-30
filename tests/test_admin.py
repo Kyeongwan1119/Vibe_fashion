@@ -1,9 +1,12 @@
+import os
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from flask import g
 
 import app as app_module
+from app_factory import create_app
 
 
 class DashboardQuery:
@@ -113,6 +116,15 @@ class AdminDashboardTests(unittest.TestCase):
 
     def set_supabase_client(self):
         g.supabase = self.supabase
+
+    def test_app_factory_registers_admin_dashboard_route(self):
+        with patch("app_factory.load_dotenv"), patch.dict(os.environ, {}, clear=True):
+            factory_app = create_app()
+
+        self.assertIn(
+            ("admin.dashboard", "/admin"),
+            {(rule.endpoint, rule.rule) for rule in factory_app.url_map.iter_rules()},
+        )
 
     def log_in(self):
         with self.client.session_transaction() as state:

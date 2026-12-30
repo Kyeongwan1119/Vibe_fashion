@@ -94,10 +94,11 @@ def create_app():
         )
 
     # 페이지 주소를 관리하는 블루프린트를 앱에 등록합니다.
-    from routes import main
+    from routes import admin, main
     from routes.auth import auth, change_password, load_authenticated_user, mypage
 
     app.before_request(load_authenticated_user)
+    app.register_blueprint(admin.admin)
     app.register_blueprint(main)
     app.register_blueprint(auth)
     app.add_url_rule("/mypage", view_func=mypage)
