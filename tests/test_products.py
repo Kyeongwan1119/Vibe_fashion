@@ -97,17 +97,92 @@ class ProductRouteTests(unittest.TestCase):
         cart_query.eq.return_value = cart_query
         cart_query.execute.return_value = SimpleNamespace(data=cart_data)
 
+        order_total = sum(
+            (
+                int(
+                    item["product"]["price"]
+                    if item["product"].get("sale_price") is None
+                    else item["product"]["sale_price"]
+                )
+                + int(item["option"].get("additional_price") or 0)
+            )
+            * int(item["quantity"])
+            for item in cart_data
+        )
+        order_shipping = 0 if order_total >= 50000 else 3000
         order_query = Mock()
         order_query.insert.return_value = order_query
+        order_query.update.return_value = order_query
         order_query.select.return_value = order_query
-        order_query.execute.return_value = SimpleNamespace(data=[{"id": "order-1"}])
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.side_effect = [
+            SimpleNamespace(
+                data=[{
+                    "id": "order-1",
+                    "profile_id": "user-1",
+                    "status": "pending",
+                }]
+            ),
+            SimpleNamespace(
+                data=[{
+                    "id": "order-1",
+                    "profile_id": "user-1",
+                    "status": "pending",
+                }]
+            ),
+            SimpleNamespace(data=[{"id": "order-1"}]),
+            SimpleNamespace(
+                data=[{
+                    "id": "order-1",
+                    "profile_id": "user-1",
+                    "order_number": "20261230-ABCDEF0123456789",
+                    "status": "pending",
+                    "total_amount": order_total + order_shipping,
+                    "shipping_fee": order_shipping,
+                }]
+            ),
+        ]
 
         order_items_query = Mock()
         order_items_query.insert.return_value = order_items_query
         order_items_query.select.return_value = order_items_query
-        order_items_query.execute.return_value = SimpleNamespace(
-            data=[{"id": "order-item-1"}]
-        )
+        order_items_query.eq.return_value = order_items_query
+        current_order_items = []
+        for item in cart_data:
+            current_order_items.append(
+                {
+                    "product_id": item["product_id"],
+                    "option_id": item["option_id"],
+                    "product_name": item["product"]["name"],
+                    "color": item["option"]["color"],
+                    "size": item["option"]["size"],
+                    "quantity": item["quantity"],
+                    "price": str(
+                        int(
+                            item["product"]["price"]
+                            if item["product"].get("sale_price") is None
+                            else item["product"]["sale_price"]
+                        )
+                        + int(item["option"].get("additional_price") or 0)
+                    ),
+                    "product": {
+                        **item["product"],
+                        "id": item["product_id"],
+                        "is_active": True,
+                    },
+                    "option": {
+                        **item["option"],
+                        "id": item["option_id"],
+                        "product_id": item["product_id"],
+                    },
+                }
+            )
+        order_items_query.execute.side_effect = [
+            SimpleNamespace(data=[{"id": "order-item-1"}]),
+            SimpleNamespace(data=current_order_items),
+            SimpleNamespace(data=current_order_items),
+        ]
 
         self.supabase.table.side_effect = {
             "carts": cart_query,
@@ -1099,7 +1174,7 @@ class ProductRouteTests(unittest.TestCase):
                 },
             ),
             patch("routes.main.create_client", return_value=self.service_client),
-            patch("routes.main.httpx.post", return_value=payment_response) as toss_post,
+            patch("routes.main.requests.post", return_value=payment_response) as toss_post,
         ):
             response = self.client.get(
                 "/order/confirm/order-1",
@@ -1125,7 +1200,7 @@ class ProductRouteTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.paid_order_query.update.call_args.args[0]["toss_payment_key"],
+            self.paid_order_query.update.call_args.args[0]["payment_key"],
             "payment-key-1",
         )
 
@@ -1157,7 +1232,7 @@ class ProductRouteTests(unittest.TestCase):
             }],
         )
 
-        with patch("routes.main.httpx.post") as toss_post:
+        with patch("routes.main.requests.post") as toss_post:
             response = self.client.get(
                 "/order/confirm/order-1",
                 query_string={
@@ -1411,19 +1486,11 @@ class ProductRouteTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("주문 접수 완료".encode(), response.data)
-        self.assertIn("주문이 접수되었습니다.".encode(), response.data)
-        self.assertIn("실제 결제는 처리되지 않았습니다.".encode(), response.data)
-        self.assertNotIn("결제가 정상적으로 처리되었습니다.".encode(), response.data)
-        self.assertIn('<span class="badge text-bg-secondary">결제대기'.encode(), response.data)
-        self.assertIn('class="nav nav-tabs nav-fill flex-column flex-sm-row"'.encode(), response.data)
-        self.assertIn('href="/mypage">마이페이지</a>'.encode(), response.data)
-        self.assertIn('href="/">쇼핑 계속하기</a>'.encode(), response.data)
-        self.assertIn('href="/cart">장바구니로 돌아가기</a>'.encode(), response.data)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/payment/checkout/order-1")
         self.assertEqual(
             [call.args[0] for call in self.supabase.table.call_args_list],
-            ["carts", "orders", "order_items"],
+            ["carts", "orders", "order_items", "orders", "order_items", "orders"],
         )
         cart_query.eq.assert_called_once_with("profile_id", "user-1")
         order_payload = order_query.insert.call_args.args[0]
@@ -1431,10 +1498,14 @@ class ProductRouteTests(unittest.TestCase):
             set(order_payload),
             {
                 "profile_id", "order_number", "shipping_address",
-                "recipient_name", "recipient_phone",
+                "recipient_name", "recipient_phone", "status",
+                "shipping_fee", "total_amount",
             },
         )
         self.assertEqual(order_payload["profile_id"], "user-1")
+        self.assertEqual(order_payload["status"], "pending")
+        self.assertEqual(order_payload["shipping_fee"], 0)
+        self.assertEqual(order_payload["total_amount"], 0)
         self.assertRegex(order_payload["order_number"], r"^[0-9]{8}-[0-9A-F]{16}$")
         self.assertEqual(
             order_items_query.insert.call_args.args[0],
@@ -1461,7 +1532,7 @@ class ProductRouteTests(unittest.TestCase):
         )
         with self.client.session_transaction() as state:
             state["csrf_token"] = "csrf-test"
-        self.configure_order_queries(
+        _, order_query, _ = self.configure_order_queries(
             [{
                 "id": "cart-1",
                 "product_id": "product-1",
@@ -1494,30 +1565,71 @@ class ProductRouteTests(unittest.TestCase):
                 "shipping_address": "서울시 주소 123",
             },
         )
-        html = response.get_data(as_text=True)
-
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/payment/checkout/order-1")
+        self.assertEqual(
+            order_query.update.call_args.args[0]["total_amount"],
+            "22000",
+        )
+        self.assertEqual(
+            order_query.update.call_args.args[0]["shipping_fee"],
+            "3000",
+        )
+        checkout_response = self.client.get("/payment/checkout/order-1")
+        html = checkout_response.get_data(as_text=True)
+        self.assertEqual(checkout_response.status_code, 200)
         self.assertIn("test_ck_public", html)
         self.assertIn("toss_payment.js", html)
         self.assertIn('data-amount="22000"', html)
-        self.assertIn("22000", html)
+        self.assertIn('data-order-id="order-1"', html)
+        self.assertIn('data-order-name="주문 상품"', html)
+        self.assertIn('data-success-url="/order/confirm/order-1"', html)
+        self.assertIn('data-fail-url="/order/payment/fail"', html)
         self.assertNotIn("test_sk_private", html)
-        self.assertIn("/order/payment/fail", html)
-        self.assertNotIn("더미 결제 모드입니다.", html)
-        self.assertNotIn("테스트 결제 및 주문 확정", html)
-        self.assertIn('class="btn btn-success btn-lg w-100 py-3 fs-5"', html)
-        self.assertIn(
-            'class="nav nav-tabs nav-fill flex-column flex-sm-row"',
-            html,
+
+    def test_payment_checkout_rejects_an_order_not_owned_by_the_user(self):
+        self.log_in_test_user()
+        order_query = Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(data=[])
+        self.supabase.table.side_effect = {"orders": order_query}.get
+
+        response = self.client.get("/payment/checkout/order-other")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(
+            order_query.eq.call_args_list,
+            [
+                unittest.mock.call("id", "order-other"),
+                unittest.mock.call("profile_id", "user-1"),
+            ],
         )
-        self.assertIn('class="nav-link fs-5 fw-semibold py-3"', html)
-        self.assertIn('href="/mypage">마이페이지</a>', html)
-        self.assertIn('href="/">쇼핑 계속하기</a>', html)
-        self.assertIn('href="/cart">장바구니로 돌아가기</a>', html)
-        self.assertLess(
-            html.index('aria-label="주문 후 이동 메뉴"'),
-            html.index('id="toss-payment-title"'),
+        self.assertEqual(self.supabase.table.call_args.args[0], "orders")
+
+    def test_payment_checkout_rejects_orders_that_are_not_pending(self):
+        self.log_in_test_user()
+        order_query = Mock()
+        order_query.select.return_value = order_query
+        order_query.eq.return_value = order_query
+        order_query.limit.return_value = order_query
+        order_query.execute.return_value = SimpleNamespace(
+            data=[{
+                "id": "order-1",
+                "profile_id": "user-1",
+                "status": "paid",
+                "order_number": "order-number",
+                "total_amount": 20000,
+                "shipping_fee": 3000,
+            }]
         )
+        self.supabase.table.side_effect = {"orders": order_query}.get
+
+        response = self.client.get("/payment/checkout/order-1")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.supabase.table.call_count, 1)
 
     def test_order_create_with_dummy_payment_enabled_requires_explicit_confirmation(self):
         self.log_in_test_user()
@@ -1553,14 +1665,11 @@ class ProductRouteTests(unittest.TestCase):
             },
         )
 
-        html = response.get_data(as_text=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("결제대기".encode(), response.data)
-        self.assertIn("테스트 결제 및 주문 확정".encode(), response.data)
-        self.assertIn('action="/order/confirm/order-1"', html)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, "/payment/checkout/order-1")
         self.assertEqual(
             [call.args[0] for call in self.supabase.table.call_args_list],
-            ["carts", "orders", "order_items"],
+            ["carts", "orders", "order_items", "orders", "order_items", "orders"],
         )
 
     def test_order_create_does_not_render_success_when_item_insert_returns_no_rows(self):
@@ -1584,7 +1693,7 @@ class ProductRouteTests(unittest.TestCase):
                 },
             }]
         )
-        order_items_query.execute.return_value = SimpleNamespace(data=[])
+        order_items_query.execute.side_effect = [SimpleNamespace(data=[])]
 
         response = self.client.post(
             "/order/create",

@@ -2,5 +2,6 @@ flask
 Flask-Session
 cachelib
 python-dotenv
+requests
 supabase
 gunicorn

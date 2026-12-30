@@ -21,8 +21,6 @@ if (tossPaymentButton) {
         orderName: tossPaymentButton.dataset.orderName,
         successUrl: window.location.origin + tossPaymentButton.dataset.successUrl,
         failUrl: window.location.origin + tossPaymentButton.dataset.failUrl,
-        customerName: tossPaymentButton.dataset.customerName,
-        customerMobilePhone: tossPaymentButton.dataset.customerPhone,
         card: { flowMode: "DEFAULT" }
       });
     } catch (error) {

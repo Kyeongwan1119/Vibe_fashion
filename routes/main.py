@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import httpx
+import requests
 from flask import (
     Blueprint,
     current_app,
@@ -601,6 +602,72 @@ def _cart_snapshot(user_id):
     }
 
 
+def _calculate_order_amounts(items):
+    if not items:
+        raise ValueError("주문 상품 상세를 찾을 수 없습니다.")
+
+    subtotal = Decimal("0")
+    quantities_by_option = {}
+    stock_by_option = {}
+    for item in items:
+        product = item.get("product")
+        option = item.get("option")
+        if (
+            not isinstance(product, dict)
+            or not isinstance(option, dict)
+            or not product.get("is_active")
+            or not item.get("product_id")
+            or item.get("product_id") != product.get("id")
+            or not item.get("option_id")
+            or item.get("option_id") != option.get("id")
+            or option.get("product_id") != product.get("id")
+            or item.get("product_name") != product.get("name")
+            or item.get("color") != option.get("color")
+            or item.get("size") != option.get("size")
+        ):
+            raise ValueError(
+                "주문 상품 정보가 현재 상품 또는 옵션 정보와 일치하지 않습니다."
+            )
+
+        quantity = int(item["quantity"])
+        stock = int(option["stock"])
+        if quantity < 1:
+            raise ValueError("주문 수량이 올바르지 않습니다.")
+        if stock < quantity:
+            raise ValueError("재고가 부족하여 주문을 확정할 수 없습니다.")
+
+        base_price = (
+            product["price"]
+            if product.get("sale_price") is None
+            else product["sale_price"]
+        )
+        unit_price = Decimal(str(base_price)) + Decimal(
+            str(option.get("additional_price") or 0)
+        )
+        if unit_price != Decimal(str(item["price"])):
+            raise ValueError(
+                "주문 후 상품 가격이 변경되었습니다. 새 주문을 생성해 주세요."
+            )
+        subtotal += unit_price * quantity
+        option_id = item["option_id"]
+        quantities_by_option[option_id] = (
+            quantities_by_option.get(option_id, 0) + quantity
+        )
+        stock_by_option[option_id] = stock
+
+    shipping_fee = Decimal("0") if subtotal >= 50000 else Decimal("3000")
+    total_amount = subtotal + shipping_fee
+    if total_amount != total_amount.to_integral_value():
+        raise ValueError("결제 금액은 1원 단위로 계산해야 합니다.")
+    return (
+        subtotal,
+        shipping_fee,
+        total_amount,
+        quantities_by_option,
+        stock_by_option,
+    )
+
+
 def _render_cart_page(snapshot, unavailable=False):
     return render_template(
         "cart.html",
@@ -665,13 +732,13 @@ def _cancel_toss_payment(payment_key):
         current_app.logger.error("토스페이먼츠 결제 취소 키가 설정되지 않았습니다.")
         return False
     try:
-        response = httpx.post(
+        response = requests.post(
             "https://api.tosspayments.com/v1/payments/{}/cancel".format(
                 payment_key
             ),
-            auth=httpx.BasicAuth(secret_key, ""),
+            auth=(secret_key, ""),
             json={"cancelReason": "주문 처리 실패"},
-            timeout=10.0,
+            timeout=10,
         )
         if response.status_code != 200:
             current_app.logger.error(
@@ -680,7 +747,7 @@ def _cancel_toss_payment(payment_key):
             )
             return False
         return True
-    except httpx.HTTPError as error:
+    except requests.RequestException as error:
         current_app.logger.error(
             "주문 처리 실패 후 토스페이먼츠 자동 취소 요청에 실패했습니다 (%s).",
             type(error).__name__,
@@ -858,12 +925,20 @@ def create_order():
                     "shipping_address": form_values["shipping_address"],
                     "recipient_name": form_values["recipient_name"],
                     "recipient_phone": form_values["recipient_phone"],
+                    "status": "pending",
+                    "shipping_fee": 0,
+                    "total_amount": 0,
                 }
             )
-            .select("id")
+            .select("id,profile_id,status,order_number")
             .execute()
         )
-        if not order_response.data or not order_response.data[0].get("id"):
+        if (
+            not order_response.data
+            or not order_response.data[0].get("id")
+            or order_response.data[0].get("profile_id") != user_id
+            or order_response.data[0].get("status") != "pending"
+        ):
             current_app.logger.error("주문 INSERT 응답에 주문 ID가 없습니다.")
             return "주문을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
         order_id = order_response.data[0]["id"]
@@ -935,23 +1010,182 @@ def create_order():
             503,
         )
 
-    payment_order_name = snapshot["items"][0]["name"]
-    if len(snapshot["items"]) > 1:
-        payment_order_name = "{} 외 {}건".format(
-            payment_order_name,
-            len(snapshot["items"]) - 1,
+    try:
+        owned_order_response = (
+            g.supabase.table("orders")
+            .select("id,profile_id,status")
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "pending")
+            .limit(1)
+            .execute()
         )
-    return _render_checkout_page(
-        snapshot,
-        order_created=True,
-        order_number=order_number,
-        order_id=order_id,
-        order_status="pending",
-        payment_amount=int(snapshot["total"]),
-        payment_order_name=payment_order_name[:100],
-        payment_customer_name=form_values["recipient_name"],
-        payment_customer_phone=form_values["recipient_phone"].replace("-", ""),
-    )
+        if not owned_order_response.data:
+            return "본인 소유의 미결제 주문을 찾을 수 없습니다.", 404
+
+        order_items_response = (
+            g.supabase.table("order_items")
+            .select(
+                "product_id,option_id,product_name,color,size,quantity,price,"
+                "product:products(id,name,price,sale_price,is_active),"
+                "option:product_options(id,product_id,color,size,additional_price,stock)"
+            )
+            .eq("order_id", order_id)
+            .execute()
+        )
+        (
+            _,
+            shipping_fee,
+            total_amount,
+            _,
+            _,
+        ) = _calculate_order_amounts(order_items_response.data)
+        amount_update = (
+            g.supabase.table("orders")
+            .update(
+                {
+                    "shipping_fee": format(shipping_fee, "f"),
+                    "total_amount": format(total_amount, "f"),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .eq("status", "pending")
+            .eq("shipping_fee", 0)
+            .eq("total_amount", 0)
+            .select("id")
+            .execute()
+        )
+        if not amount_update.data or len(amount_update.data) != 1:
+            return "주문 금액을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", 409
+    except ValueError as error:
+        return _render_order_confirmation_error(order_id, str(error), 409)
+    except APIError as error:
+        current_app.logger.error(
+            "주문 금액 검증 API 오류 (코드: %s, 주문번호: %s).",
+            error.code or "unknown",
+            order_number,
+        )
+        return "주문 금액을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+    except (httpx.HTTPError, KeyError, TypeError, ArithmeticError) as error:
+        current_app.logger.error(
+            "주문 금액 검증에 실패했습니다 (%s, 주문번호: %s).",
+            type(error).__name__,
+            order_number,
+        )
+        return "주문 금액을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+
+    return redirect(url_for("main.payment_checkout", order_id=order_id))
+
+
+@main.get("/payment/checkout/<order_id>")
+def payment_checkout(order_id):
+    """본인 소유의 미결제 주문 금액을 확인하고 토스 결제창을 엽니다."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return redirect(url_for("auth.login", error="login_required"))
+
+    try:
+        order_response = (
+            g.supabase.table("orders")
+            .select("id,profile_id,order_number,status,total_amount,shipping_fee")
+            .eq("id", order_id)
+            .eq("profile_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not order_response.data:
+            return _render_order_confirmation_error(
+                order_id, "본인 소유의 주문을 찾을 수 없습니다.", 404
+            )
+        order = order_response.data[0]
+        if order.get("profile_id") != user_id:
+            return _render_order_confirmation_error(
+                order_id, "본인 소유의 주문을 찾을 수 없습니다.", 404
+            )
+        if order.get("status") != "pending":
+            return _render_order_confirmation_error(
+                order_id, "결제 대기 상태의 주문이 아닙니다.", 409
+            )
+
+        items_response = (
+            g.supabase.table("order_items")
+            .select(
+                "product_id,option_id,product_name,color,size,quantity,price,"
+                "product:products(id,name,price,sale_price,is_active),"
+                "option:product_options(id,product_id,color,size,additional_price,stock)"
+            )
+            .eq("order_id", order_id)
+            .execute()
+        )
+        (
+            _,
+            shipping_fee,
+            total_amount,
+            _,
+            _,
+        ) = _calculate_order_amounts(items_response.data)
+        if (
+            total_amount != Decimal(str(order["total_amount"]))
+            or shipping_fee != Decimal(str(order["shipping_fee"]))
+            or total_amount != total_amount.to_integral_value()
+        ):
+            return _render_order_confirmation_error(
+                order_id, "주문 금액이 변경되었습니다. 주문 정보를 확인해 주세요.", 409
+            )
+        if total_amount == 0:
+            return render_template(
+                "payment_checkout.html",
+                order=order,
+                items=items_response.data,
+                total_amount=0,
+                payment_enabled=False,
+                toss_client_key=None,
+                free_order=True,
+                success_url=None,
+                fail_url=None,
+            )
+        if not _toss_payment_enabled():
+            return render_template(
+                "payment_checkout.html",
+                order=order,
+                items=items_response.data,
+                total_amount=int(total_amount),
+                payment_enabled=False,
+                toss_client_key=None,
+                free_order=False,
+                success_url=None,
+                fail_url=None,
+            )
+
+        order_name = items_response.data[0]["product_name"]
+        if len(items_response.data) > 1:
+            order_name = "{} 외 {}건".format(order_name, len(items_response.data) - 1)
+        return render_template(
+            "payment_checkout.html",
+            order=order,
+            items=items_response.data,
+            order_name=order_name[:100],
+            total_amount=int(total_amount),
+            payment_enabled=True,
+            toss_client_key=current_app.config["TOSSPAYMENTS_CLIENT_KEY"],
+            free_order=False,
+            success_url=url_for("main.confirm_order", order_id=order_id),
+            fail_url=url_for("main.payment_failure"),
+        )
+    except ValueError as error:
+        return _render_order_confirmation_error(order_id, str(error), 409)
+    except APIError as error:
+        current_app.logger.error(
+            "결제 주문 조회 API 오류 (코드: %s).", error.code or "unknown"
+        )
+        return "결제 주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
+    except (httpx.HTTPError, KeyError, TypeError, ArithmeticError) as error:
+        current_app.logger.error(
+            "결제 주문 조회에 실패했습니다 (%s).", type(error).__name__
+        )
+        return "결제 주문 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", 503
 
 
 @main.route("/order/confirm/<order_id>", methods=["GET", "POST"])
@@ -1034,64 +1268,16 @@ def confirm_order(order_id):
                 order_id, "주문 상품 상세를 찾을 수 없습니다.", 409
             )
 
-        subtotal = Decimal("0")
-        quantities_by_option = {}
-        stock_by_option = {}
-        for item in items_response.data:
-            product = item.get("product")
-            option = item.get("option")
-            if (
-                not isinstance(product, dict)
-                or not isinstance(option, dict)
-                or not product.get("is_active")
-                or not item.get("product_id")
-                or item.get("product_id") != product.get("id")
-                or not item.get("option_id")
-                or item.get("option_id") != option.get("id")
-                or option.get("product_id") != product.get("id")
-                or item.get("product_name") != product.get("name")
-                or item.get("color") != option.get("color")
-                or item.get("size") != option.get("size")
-            ):
-                return _render_order_confirmation_error(
-                    order_id,
-                    "주문 상품 정보가 현재 상품 또는 옵션 정보와 일치하지 않습니다.",
-                    409,
-                )
-
-            quantity = int(item["quantity"])
-            stock = int(option["stock"])
-            if quantity < 1:
-                return _render_order_confirmation_error(
-                    order_id, "주문 수량이 올바르지 않습니다.", 409
-                )
-            if stock < quantity:
-                return _render_order_confirmation_error(
-                    order_id, "재고가 부족하여 주문을 확정할 수 없습니다.", 409
-                )
-
-            base_price = (
-                product["price"]
-                if product.get("sale_price") is None
-                else product["sale_price"]
-            )
-            unit_price = Decimal(str(base_price)) + Decimal(
-                str(option.get("additional_price") or 0)
-            )
-            if unit_price != Decimal(str(item["price"])):
-                return _render_order_confirmation_error(
-                    order_id,
-                    "주문 후 상품 가격이 변경되었습니다. 새 주문을 생성해 주세요.",
-                    409,
-                )
-            subtotal += unit_price * quantity
-            quantities_by_option[item["option_id"]] = (
-                quantities_by_option.get(item["option_id"], 0) + quantity
-            )
-            stock_by_option[item["option_id"]] = stock
-
-        shipping_fee = Decimal("0") if subtotal >= 50000 else Decimal("3000")
-        total_amount = subtotal + shipping_fee
+        try:
+            (
+                _,
+                shipping_fee,
+                total_amount,
+                quantities_by_option,
+                stock_by_option,
+            ) = _calculate_order_amounts(items_response.data)
+        except ValueError as error:
+            return _render_order_confirmation_error(order_id, str(error), 409)
         if requested_amount is not None:
             if (
                 total_amount != Decimal(requested_amount)
@@ -1118,17 +1304,17 @@ def confirm_order(order_id):
             phase = "토스페이먼츠 결제 승인"
             secret_key = current_app.config.get("TOSSPAYMENTS_SECRET_KEY")
             try:
-                payment_response = httpx.post(
+                payment_response = requests.post(
                     "https://api.tosspayments.com/v1/payments/confirm",
-                    auth=httpx.BasicAuth(secret_key, ""),
+                    auth=(secret_key, ""),
                     json={
                         "paymentKey": payment_key,
                         "orderId": order_id,
                         "amount": requested_amount,
                     },
-                    timeout=10.0,
+                    timeout=10,
                 )
-            except httpx.HTTPError as error:
+            except requests.RequestException as error:
                 current_app.logger.error(
                     "토스페이먼츠 결제 승인 요청에 실패했습니다 (%s).",
                     type(error).__name__,
@@ -1252,7 +1438,7 @@ def confirm_order(order_id):
             "updated_at": paid_at,
         }
         if approved_payment_key:
-            paid_order_update["toss_payment_key"] = approved_payment_key
+            paid_order_update["payment_key"] = approved_payment_key
         paid_order_response = (
             service_client.table("orders")
             .update(paid_order_update)
