@@ -131,7 +131,6 @@ class ProductRouteTests(unittest.TestCase):
                     "status": "pending",
                 }]
             ),
-            SimpleNamespace(data=[{"id": "order-1"}]),
             SimpleNamespace(
                 data=[{
                     "id": "order-1",
@@ -143,6 +142,14 @@ class ProductRouteTests(unittest.TestCase):
                 }]
             ),
         ]
+        amount_rpc = Mock()
+        amount_rpc.execute.return_value = SimpleNamespace(
+            data=[{
+                "shipping_fee": order_shipping,
+                "total_amount": order_total + order_shipping,
+            }]
+        )
+        self.supabase.rpc.return_value = amount_rpc
 
         order_items_query = Mock()
         order_items_query.insert.return_value = order_items_query
@@ -219,14 +226,6 @@ class ProductRouteTests(unittest.TestCase):
             data=[{"id": "option-1"}] if stock_data is None else stock_data
         )
 
-        self.pending_order_query = Mock()
-        self.pending_order_query.update.return_value = self.pending_order_query
-        self.pending_order_query.eq.return_value = self.pending_order_query
-        self.pending_order_query.select.return_value = self.pending_order_query
-        self.pending_order_query.execute.return_value = SimpleNamespace(
-            data=[{"id": "order-1"}]
-        )
-
         self.paid_order_query = Mock()
         self.paid_order_query.update.return_value = self.paid_order_query
         self.paid_order_query.eq.return_value = self.paid_order_query
@@ -245,7 +244,7 @@ class ProductRouteTests(unittest.TestCase):
 
         service_queries = {
             "product_options": [self.stock_query],
-            "orders": [self.pending_order_query, self.paid_order_query],
+            "orders": [self.paid_order_query],
             "carts": [self.cart_delete_query],
         }
 
@@ -1067,7 +1066,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("더미 결제가 활성화되지 않았습니다.", response.get_data(as_text=True))
 
-    def test_order_confirm_rechecks_and_updates_in_required_order(self):
+    def test_order_confirm_rechecks_saved_amounts_before_confirming_in_required_order(self):
         self.log_in_test_user()
         self.app.config["TESTING"] = False
         self.app.config["DUMMY_PAYMENT_ENABLED"] = True
@@ -1076,7 +1075,7 @@ class ProductRouteTests(unittest.TestCase):
         self.configure_order_confirmation_queries(
             [{
                 "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
+                "total_amount": 22000, "shipping_fee": 3000,
             }],
             [{
                 "id": "item-1", "product_id": "product-1", "option_id": "option-1",
@@ -1115,17 +1114,9 @@ class ProductRouteTests(unittest.TestCase):
         )
         self.assertEqual(
             [call.args[0] for call in self.service_client.table.call_args_list],
-            ["product_options", "orders", "carts", "orders"],
+            ["product_options", "carts", "orders"],
         )
         self.assertEqual(self.stock_query.update.call_args.args[0], {"stock": 2})
-        self.assertEqual(
-            self.pending_order_query.update.call_args.args[0]["total_amount"],
-            "22000",
-        )
-        self.assertEqual(
-            self.pending_order_query.update.call_args.args[0]["shipping_fee"],
-            "3000",
-        )
         self.assertEqual(
             self.paid_order_query.update.call_args.args[0]["status"], "paid"
         )
@@ -1140,7 +1131,7 @@ class ProductRouteTests(unittest.TestCase):
         self.configure_order_confirmation_queries(
             [{
                 "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
+                "total_amount": 22000, "shipping_fee": 3000,
             }],
             [{
                 "id": "item-1", "product_id": "product-1", "option_id": "option-1",
@@ -1156,6 +1147,9 @@ class ProductRouteTests(unittest.TestCase):
                     "additional_price": 500, "stock": 4,
                 },
             }],
+        )
+        self.service_client.rpc.return_value.execute.return_value = SimpleNamespace(
+            data="applied"
         )
         payment_response = Mock(status_code=200)
         payment_response.json.return_value = {
@@ -1177,7 +1171,7 @@ class ProductRouteTests(unittest.TestCase):
             patch("routes.main.requests.post", return_value=payment_response) as toss_post,
         ):
             response = self.client.get(
-                "/order/confirm/order-1",
+                "/payment/success",
                 query_string={
                     "paymentKey": "payment-key-1",
                     "orderId": "order-1",
@@ -1200,8 +1194,20 @@ class ProductRouteTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.paid_order_query.update.call_args.args[0]["payment_key"],
-            "payment-key-1",
+            toss_post.call_args.kwargs["headers"]["Idempotency-Key"],
+            "payment-confirm-payment-key-1",
+        )
+        self.assertEqual(
+            self.service_client.rpc.call_args,
+            unittest.mock.call(
+                "complete_payment",
+                {
+                    "p_order_id": "order-1",
+                    "p_profile_id": "user-1",
+                    "p_payment_key": "payment-key-1",
+                    "p_amount": 22000,
+                },
+            ),
         )
 
     def test_order_confirm_rejects_toss_amount_mismatch_before_approval(self):
@@ -1214,7 +1220,7 @@ class ProductRouteTests(unittest.TestCase):
         self.configure_order_confirmation_queries(
             [{
                 "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
+                "total_amount": 22000, "shipping_fee": 3000,
             }],
             [{
                 "id": "item-1", "product_id": "product-1", "option_id": "option-1",
@@ -1234,7 +1240,7 @@ class ProductRouteTests(unittest.TestCase):
 
         with patch("routes.main.requests.post") as toss_post:
             response = self.client.get(
-                "/order/confirm/order-1",
+                "/payment/success",
                 query_string={
                     "paymentKey": "payment-key-1",
                     "orderId": "order-1",
@@ -1244,6 +1250,59 @@ class ProductRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 409)
         self.assertIn("결제 금액이 현재 주문 금액과 일치하지 않습니다.".encode(), response.data)
+        toss_post.assert_not_called()
+
+    def test_order_confirm_rejects_saved_amount_mismatch_before_privileged_actions(self):
+        self.log_in_test_user()
+        self.app.config.update(
+            TESTING=False,
+            TOSS_PAYMENTS_ENABLED=True,
+            TOSSPAYMENTS_SECRET_KEY="test_sk_secret",
+        )
+        self.configure_order_confirmation_queries(
+            [{
+                "id": "order-1", "profile_id": "user-1", "status": "pending",
+                "total_amount": 22001, "shipping_fee": 3000,
+            }],
+            [{
+                "id": "item-1", "product_id": "product-1", "option_id": "option-1",
+                "product_name": "주문 상품", "color": "네이비", "size": "L",
+                "quantity": 2, "price": "9500",
+                "product": {
+                    "id": "product-1", "name": "주문 상품", "price": 10000,
+                    "sale_price": 9000, "is_active": True,
+                },
+                "option": {
+                    "id": "option-1", "product_id": "product-1",
+                    "color": "네이비", "size": "L",
+                    "additional_price": 500, "stock": 4,
+                },
+            }],
+        )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_SECRET_KEY": "server-only-test-key",
+                },
+            ),
+            patch("routes.main.create_client") as factory,
+            patch("routes.main.requests.post") as toss_post,
+        ):
+            response = self.client.get(
+                "/payment/success",
+                query_string={
+                    "paymentKey": "payment-key-1",
+                    "orderId": "order-1",
+                    "amount": "22000",
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("결제 금액이 현재 주문 금액과 일치하지 않습니다.".encode(), response.data)
+        factory.assert_not_called()
         toss_post.assert_not_called()
 
     def test_order_confirm_rejects_order_before_creating_privileged_client(self):
@@ -1361,7 +1420,7 @@ class ProductRouteTests(unittest.TestCase):
         self.configure_order_confirmation_queries(
             [{
                 "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
+                "total_amount": 22000, "shipping_fee": 3000,
             }],
             [{
                 "id": "item-1", "product_id": "product-1", "option_id": "option-1",
@@ -1397,7 +1456,6 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertIn("재고 차감에 실패했습니다.".encode(), response.data)
         self.assertIn("자동으로 되돌려지지 않습니다.".encode(), response.data)
-        self.pending_order_query.update.assert_not_called()
         self.cart_delete_query.delete.assert_not_called()
         self.paid_order_query.update.assert_not_called()
 
@@ -1408,7 +1466,7 @@ class ProductRouteTests(unittest.TestCase):
         self.configure_order_confirmation_queries(
             [{
                 "id": "order-1", "profile_id": "user-1", "status": "pending",
-                "total_amount": 0, "shipping_fee": 0,
+                "total_amount": 22000, "shipping_fee": 3000,
             }],
             [{
                 "id": "item-1", "product_id": "product-1", "option_id": "option-1",
@@ -1490,7 +1548,11 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.location, "/payment/checkout/order-1")
         self.assertEqual(
             [call.args[0] for call in self.supabase.table.call_args_list],
-            ["carts", "orders", "order_items", "orders", "order_items", "orders"],
+            ["carts", "orders", "order_items", "orders", "order_items"],
+        )
+        self.supabase.rpc.assert_called_once_with(
+            "set_pending_order_amount",
+            {"p_order_id": "order-1"},
         )
         cart_query.eq.assert_called_once_with("profile_id", "user-1")
         order_payload = order_query.insert.call_args.args[0]
@@ -1568,13 +1630,13 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.location, "/payment/checkout/order-1")
         self.assertEqual(
-            order_query.update.call_args.args[0]["total_amount"],
-            "22000",
+            self.supabase.rpc.call_args.args,
+            (
+                "set_pending_order_amount",
+                {"p_order_id": "order-1"},
+            ),
         )
-        self.assertEqual(
-            order_query.update.call_args.args[0]["shipping_fee"],
-            "3000",
-        )
+        order_query.update.assert_not_called()
         checkout_response = self.client.get("/payment/checkout/order-1")
         html = checkout_response.get_data(as_text=True)
         self.assertEqual(checkout_response.status_code, 200)
@@ -1583,7 +1645,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertIn('data-amount="22000"', html)
         self.assertIn('data-order-id="order-1"', html)
         self.assertIn('data-order-name="주문 상품"', html)
-        self.assertIn('data-success-url="/order/confirm/order-1"', html)
+        self.assertIn('data-success-url="/payment/success"', html)
         self.assertIn('data-fail-url="/order/payment/fail"', html)
         self.assertNotIn("test_sk_private", html)
 
@@ -1669,7 +1731,7 @@ class ProductRouteTests(unittest.TestCase):
         self.assertEqual(response.location, "/payment/checkout/order-1")
         self.assertEqual(
             [call.args[0] for call in self.supabase.table.call_args_list],
-            ["carts", "orders", "order_items", "orders", "order_items", "orders"],
+            ["carts", "orders", "order_items", "orders", "order_items"],
         )
 
     def test_order_create_does_not_render_success_when_item_insert_returns_no_rows(self):
