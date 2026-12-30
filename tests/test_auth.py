@@ -79,6 +79,7 @@ class AuthRouteTests(unittest.TestCase):
             identities=[SimpleNamespace(provider="email")],
         ))
         self.supabase.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
+        self.supabase.table.return_value.select.return_value.eq.return_value.order.return_value.execute.return_value.data = []
 
     def post(self, url, data):
         self.client.get(url)
@@ -139,9 +140,9 @@ class AuthRouteTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.supabase.table.assert_called_with("profiles")
-        self.supabase.table.return_value.select.assert_called_with("full_name,email,phone")
-        self.supabase.table.return_value.select.return_value.eq.assert_called_with("id", "user-1")
+        self.supabase.table.assert_any_call("profiles")
+        self.supabase.table.return_value.select.assert_any_call("full_name,email,phone")
+        self.supabase.table.return_value.select.return_value.eq.assert_any_call("id", "user-1")
         for text in ("홍길동", "user@example.com", "010-1234-5678",
                      "내 정보", "주문 내역", "환불 내역",
                      "아직 주문 내역이 없습니다", "아직 환불 내역이 없습니다"):
@@ -152,6 +153,62 @@ class AuthRouteTests(unittest.TestCase):
         self.assertIn('class="btn btn-dark" disabled', html)
         self.assertIn("정보 수정 기능은 준비 중입니다.", html)
         self.assertNotIn("이 페이지는 실습이 진행되며 내용이 채워집니다", html)
+
+    def test_mypage_displays_user_orders_and_only_offers_refund_for_delivered(self):
+        self.supabase.auth.sign_in_with_password.return_value = self.result
+        self.post("/auth/login", {"email": "user@example.com", "password": "pw"})
+
+        profile_query = Mock()
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.execute.return_value = SimpleNamespace(data=[{
+            "full_name": "사용자", "email": "user@example.com", "phone": None,
+        }])
+        orders_query = Mock()
+        orders_query.select.return_value = orders_query
+        orders_query.eq.return_value = orders_query
+        orders_query.order.return_value = orders_query
+        orders_query.execute.return_value = SimpleNamespace(data=[
+            {
+                "id": "order-new", "order_number": "20261230-NEW",
+                "created_at": "2026-12-30T00:00:00+00:00",
+                "total_amount": 25000, "status": "delivered",
+            },
+            {
+                "id": "order-old", "order_number": "20261229-OLD",
+                "created_at": "2026-12-29T00:00:00+00:00",
+                "total_amount": 12000, "status": "shipped",
+            },
+        ])
+        items_query = Mock()
+        items_query.select.return_value = items_query
+        items_query.in_.return_value = items_query
+        items_query.execute.return_value = SimpleNamespace(data=[{
+            "order_id": "order-new", "product_name": "린넨 셔츠",
+            "color": "아이보리", "size": "M", "quantity": 2, "price": 12500,
+        }])
+        self.supabase.table.side_effect = {
+            "profiles": profile_query,
+            "orders": orders_query,
+            "order_items": items_query,
+        }.get
+
+        response = self.client.get("/mypage")
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(html.index("20261230-NEW"), html.index("20261229-OLD"))
+        self.assertIn("2026-12-30T00:00:00+00:00", html)
+        self.assertIn("25,000원", html)
+        self.assertIn("12,000원", html)
+        self.assertIn("text-bg-success", html)
+        self.assertIn("text-bg-info", html)
+        self.assertIn("린넨 셔츠", html)
+        self.assertIn("아이보리 / M · 2개", html)
+        self.assertIn("개당 12,500원", html)
+        self.assertEqual(html.count("환불 신청"), 1)
+        orders_query.eq.assert_called_once_with("profile_id", "user-1")
+        orders_query.order.assert_called_once_with("created_at", desc=True)
+        items_query.in_.assert_called_once_with("order_id", ["order-new", "order-old"])
 
     def test_mypage_reports_missing_profile_and_query_errors(self):
         self.supabase.auth.sign_in_with_password.return_value = self.result

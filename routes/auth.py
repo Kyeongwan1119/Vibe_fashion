@@ -2,6 +2,7 @@
 
 import os
 import secrets
+from decimal import Decimal
 from functools import wraps
 from urllib.parse import urlsplit
 
@@ -16,6 +17,17 @@ auth = Blueprint("auth", __name__, url_prefix="/auth")
 
 AUTH_STORAGE_KEY = "supabase.auth.token"
 CODE_VERIFIER_KEY = f"{AUTH_STORAGE_KEY}-code-verifier"
+
+ORDER_STATUS_PRESENTATION = {
+    "pending": ("secondary", "결제대기"),
+    "paid": ("primary", "결제완료"),
+    "preparing": ("primary", "상품준비중"),
+    "shipped": ("info", "배송중"),
+    "delivered": ("success", "배송완료"),
+    "cancelled": ("secondary", "주문취소"),
+    "refund_requested": ("warning", "환불신청됨"),
+    "refunded": ("warning", "환불완료"),
+}
 
 MESSAGES = {
     "email_not_confirmed": "이메일 인증을 완료해 주세요.",
@@ -558,19 +570,65 @@ def has_email_identity(user):
 def mypage():
     try:
         user = current_email_user()
-        result = (
+        profile_result = (
             g.supabase.table("profiles")
             .select("full_name,email,phone")
             .eq("id", session["user_id"])
             .execute()
         )
+        orders_result = (
+            g.supabase.table("orders")
+            .select("id,order_number,created_at,total_amount,status")
+            .eq("profile_id", session["user_id"])
+            .order("created_at", desc=True)
+            .execute()
+        )
+        order_rows = orders_result.data or []
+        order_ids = [order["id"] for order in order_rows]
+        item_rows = (
+            g.supabase.table("order_items")
+            .select("order_id,product_name,color,size,quantity,price")
+            .in_("order_id", order_ids)
+            .execute()
+            .data or []
+            if order_ids
+            else []
+        )
     except (APIError, AuthError, httpx.HTTPError, ValueError) as error:
         current_app.logger.warning("마이페이지 정보 조회 실패 (%s).", type(error).__name__)
         abort(503, description="내 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
-    profile = result.data[0] if result.data else None
+    profile = profile_result.data[0] if profile_result.data else None
+    items_by_order_id = {}
+    for item in item_rows:
+        quantity = int(item["quantity"])
+        unit_price = Decimal(str(item["price"]))
+        items_by_order_id.setdefault(item["order_id"], []).append({
+            "name": item["product_name"],
+            "color": item["color"],
+            "size": item["size"],
+            "quantity": quantity,
+            "price_display": "{:,}원".format(int(unit_price)),
+        })
+    orders = []
+    for order in order_rows:
+        badge_color, status_label = ORDER_STATUS_PRESENTATION.get(
+            order.get("status"), ("secondary", order.get("status") or "상태 확인 중")
+        )
+        orders.append({
+            "order_number": order["order_number"],
+            "created_at": order["created_at"],
+            "total_display": "{:,}원".format(
+                int(Decimal(str(order["total_amount"])))
+            ),
+            "status_label": status_label,
+            "badge_color": badge_color,
+            "status": order.get("status"),
+            "items": items_by_order_id.get(order["id"], []),
+        })
     response = current_app.make_response(render_template(
         "auth/mypage.html",
         profile=profile,
+        orders=orders,
         can_change_password=has_email_identity(user),
         error=PASSWORD_CHANGE_ERRORS.get(request.args.get("error")),
         success="비밀번호가 변경되었습니다" if request.args.get("success") == "password_changed" else None,

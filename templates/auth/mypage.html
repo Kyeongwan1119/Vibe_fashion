@@ -69,7 +69,54 @@
       {% endif %}
     </section>
     <section class="tab-pane fade" id="orders" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
+      {% if orders %}
+      <div class="accordion" id="order-history">
+        {% for order in orders %}
+        <article class="accordion-item">
+          <h2 class="accordion-header" id="order-heading-{{ loop.index }}">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#order-details-{{ loop.index }}" aria-expanded="false" aria-controls="order-details-{{ loop.index }}">
+              <span class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 w-100 me-3">
+                <span>
+                  <span class="fw-semibold">주문번호 {{ order.order_number }}</span>
+                  <span class="small text-body-secondary d-block">{{ order.created_at }}</span>
+                </span>
+                <span class="d-flex align-items-center gap-3">
+                  <span class="fw-semibold text-nowrap">{{ order.total_display }}</span>
+                  <span class="badge text-bg-{{ order.badge_color }}">{{ order.status_label }}</span>
+                </span>
+              </span>
+            </button>
+          </h2>
+          <div id="order-details-{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="order-heading-{{ loop.index }}" data-bs-parent="#order-history">
+            <div class="accordion-body">
+              {% if order["items"] %}
+              <ul class="list-group list-group-flush">
+                {% for item in order["items"] %}
+                <li class="list-group-item px-0">
+                  <div class="d-flex justify-content-between align-items-start gap-3">
+                    <div>
+                      <p class="fw-semibold mb-1">{{ item.name }}</p>
+                      <p class="small text-body-secondary mb-0">{{ item.color }} / {{ item.size }} · {{ item.quantity }}개</p>
+                    </div>
+                    <span class="small text-nowrap">개당 {{ item.price_display }}</span>
+                  </div>
+                </li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <p class="mb-0">주문 상품 상세가 없습니다.</p>
+              {% endif %}
+              {% if order.status == "delivered" %}
+              <button class="btn btn-outline-warning btn-sm mt-3" type="button">환불 신청</button>
+              {% endif %}
+            </div>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
       <p>아직 주문 내역이 없습니다</p>
+      {% endif %}
     </section>
     <section class="tab-pane fade" id="refunds" role="tabpanel" aria-labelledby="refunds-tab" tabindex="0">
       <p>아직 환불 내역이 없습니다</p>
